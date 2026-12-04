@@ -1574,6 +1574,23 @@ Needs:
 - utest
 - stest
 
+#### ServerState updates individual agent tags
+`swdd~server-updates-individual-agent-tags~1`
+
+Status: approved
+
+When a state update mask targets an individual tag of a registered agent, the ServerState shall apply the update to the target tag only without changing other tags.
+
+Comment:
+Omitting the targeted tag from the new state removes that tag. An update mask for the whole `tags` map replaces the map instead.
+
+Tags:
+- ServerState
+
+Needs:
+- impl
+- utest
+
 #### Server cleans up state
 `swdd~server-cleans-up-state~1`
 
