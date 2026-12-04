@@ -9,8 +9,8 @@
 
 ## Secure the connection with mTLS
 
- Mutual TLS (mTLS) is a security protocol that verifies both the client and server identities before establishing a connection. In Ankaios mTLS can be used to secure communication between the server, agent and ank CLI over the network.
- The CLI can also connect over the network without mTLS; see [Use network communication without TLS](#use-network-communication-without-tls) below.
+ Mutual TLS (mTLS) authenticates both ends of the connection and encrypts traffic between the Ankaios server, agents and CLI.
+ All components can also connect over the network without mTLS. For more information, [Use network communication without TLS](#use-network-communication-without-tls) below.
 
  This section describes how to switch to network communication, create certificates and **enable mTLS**.
 
@@ -185,9 +185,11 @@ Generate ank certificate:
 sudo openssl x509 -req -in "./ank.csr" -CA "/etc/ankaios/certs/ca.pem" -CAkey "./ca-key.pem" -extensions v3_req -extfile "./ank.cnf" -out "$HOME/.config/ankaios/ank.pem"
 ```
 
-!!! warning
+!!! warning "Protect cluster credentials"
 
-    All private key files (`*-key.pem`) should be readable only by their owner, e.g. with `chmod 600`.
+    Agent and CLI private keys grant cluster-wide administrative access and allow reading or changing the cluster state. The agent certificate name does not limit this access to the workloads running on that agent. Use a dedicated cluster CA and protect private keys accordingly.
+
+    All private key files (`*-key.pem`) must be readable only by their owner, e.g. with `chmod 600`.
 
 ### Switch to network communication with mTLS support
 
