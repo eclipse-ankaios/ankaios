@@ -823,21 +823,50 @@ The following diagram shows how connection interruptions are handled by the gRPC
 ![Handling connection interruptions](plantuml/seq_handling_connection_interrupts.svg)
 
 #### gRPC Agent Connection send AgentGone to Ankaios Server
-`swdd~grpc-agent-connection-sends-agent-gone~1`
+`swdd~grpc-agent-connection-sends-agent-gone~2`
 
 Status: approved
 
-The gRPC Agent Connection shall send an AgentGone messages to the Ankaios Server if the connection to the gRPC Client gets interrupted.
+When the connection to the gRPC Client ends, either by an interruption or by a regular end of the stream, and the stored from server channel of the agent still belongs to the closing connection, the gRPC Agent Connection shall perform the following actions in order:
+
+1. remove the stored from server channel of the agent
+2. send an AgentGone message to the Ankaios Server
+
+Comment:
+If the agent has already connected again, the stored from server channel belongs to the new connection and neither of the actions is performed.
 
 Rationale:
-The Ankaios Server must know if the Agent is gone in order to take appropriate measures.
+The Ankaios Server must know if the Agent is gone in order to take appropriate measures, e.g. cleaning up log campaigns.
+A reconnected agent must not be reported as gone.
 
 Tags:
 - gRPC_Agent_Connection
 
 Needs:
 - impl
+- utest
 - itest
+
+#### gRPC Commander Connection sends CommanderGone to Ankaios Server
+`swdd~grpc-commander-connection-sends-commander-gone~1`
+
+Status: approved
+
+When the connection to a commander ends, either by an interruption or by a regular end of the stream, without a preceding `Goodbye` message, the gRPC Commander Connection shall send a `CommanderGone` message containing the connection name of the closed connection to the Ankaios Server.
+
+Comment:
+The `CommanderGone` message is forwarded via internal communication channels to the Ankaios Server and thus not sent over the network.
+The deprecated CLI connection uses the same message.
+
+Rationale:
+The Ankaios Server must clean up the resources of a commander, e.g. its log campaigns and event subscriptions, even if the commander did not disconnect gracefully.
+
+Tags:
+- gRPC_Commander_Connection
+
+Needs:
+- impl
+- utest
 
 #### gRPC client connection sends ServerGone to Ankaios agent
 `swdd~grpc-client-connection-sends-server-gone-to-agent~1`

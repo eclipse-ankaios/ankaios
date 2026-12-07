@@ -1782,11 +1782,11 @@ Needs:
 - utest
 
 #### Server cancels log campaigns for disconnected CLI
-`swdd~server-cancels-log-campaign-for-disconnected-cli~1`
+`swdd~server-cancels-log-campaign-for-disconnected-cli~2`
 
 Status: approved
 
-When the Ankaios server receives a `Goodbye` message from the channel provided by the communication middleware, the Ankaios server shall:
+When the Ankaios server receives a `Goodbye` or a `CommanderGone` message from the channel provided by the communication middleware, the Ankaios server shall:
 * trigger the LogCampaignStore to delete the log campaign entry for the cli by providing cli connection name
 * send a `LogsCancelRequest` with the removed cli request ID to the agent channel provided by the communication middleware
 
@@ -1857,11 +1857,11 @@ Needs:
 - utest
 
 #### Server removes event subscription for disconnected cli
-`swdd~server-removes-event-subscription-for-disconnected-cli~1`
+`swdd~server-removes-event-subscription-for-disconnected-cli~2`
 
 Status: approved
 
-When the Ankaios server receives a `Goodbye` message from the channel provided by the communication middleware, the Ankaios Server shall request the EventHandler to remove the subscription of the cli by providing the cli connection name.
+When the Ankaios server receives a `Goodbye` or a `CommanderGone` message from the channel provided by the communication middleware, the Ankaios Server shall request the EventHandler to remove the subscription of the cli by providing the cli connection name.
 
 Rationale:
 This serves to prevent subscription corpses that remain in the system when a client disconnects.

@@ -50,6 +50,11 @@ pub struct Goodbye {
     pub connection_name: String,
 }
 
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct CommanderGone {
+    pub connection_name: String,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Stop {}
 
