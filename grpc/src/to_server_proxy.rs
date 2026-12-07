@@ -45,12 +45,21 @@ impl GRPCStreaming<grpc_api::ToServer> for GRPCToServerStreaming {
     }
 }
 
+/// Describes how a forwarded `ToServer` stream ended without an error.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StreamTermination {
+    /// The client sent a `Goodbye` which has already been forwarded to the server.
+    Goodbye,
+    /// The stream ended without a preceding `Goodbye`.
+    EndOfStream,
+}
+
 // [impl->swdd~grpc-agent-connection-forwards-commands-to-server~1]
 pub async fn forward_from_proto_to_ankaios(
     agent_name: String,
     grpc_streaming: &mut impl GRPCStreaming<grpc_api::ToServer>,
     sink: ToServerSender,
-) -> Result<(), GrpcMiddlewareError> {
+) -> Result<StreamTermination, GrpcMiddlewareError> {
     while let Some(message) = grpc_streaming.message().await? {
         log::trace!("REQUEST={message:?}");
 
@@ -143,7 +152,7 @@ pub async fn forward_from_proto_to_ankaios(
             ToServerEnum::Goodbye(_goodbye) => {
                 log::trace!("Received Goodbye from '{agent_name}'. Stopping the control loop.");
                 sink.goodbye(agent_name).await?;
-                break;
+                return Ok(StreamTermination::Goodbye);
             }
 
             ToServerEnum::AgentLoadStatus(agent_load_status) => {
@@ -197,7 +206,7 @@ pub async fn forward_from_proto_to_ankaios(
             }
         }
     }
-    Ok(())
+    Ok(StreamTermination::EndOfStream)
 }
 
 // [impl->swdd~grpc-client-forwards-commands-to-grpc-agent-connection~1]
@@ -295,6 +304,12 @@ pub async fn forward_from_ankaios_to_proto(
             ToServer::Goodbye(_) => {
                 panic!("Goodbye was not expected at this point.");
             }
+
+            ToServer::CommanderGone(_) => {
+                panic!(
+                    "CommanderGone internal messages is not intended to be sent over the network"
+                );
+            }
         }
     }
 
@@ -320,7 +335,10 @@ pub async fn forward_from_ankaios_to_proto(
 
 #[cfg(test)]
 mod tests {
-    use super::{GRPCStreaming, forward_from_ankaios_to_proto, forward_from_proto_to_ankaios};
+    use super::{
+        GRPCStreaming, StreamTermination, forward_from_ankaios_to_proto,
+        forward_from_proto_to_ankaios,
+    };
     use crate::grpc_api::{self, to_server::ToServerEnum};
     use crate::grpc_middleware_error::GrpcMiddlewareError;
 
@@ -565,6 +583,52 @@ mod tests {
         let result = server_rx.recv().await;
 
         assert_eq!(result, None);
+    }
+
+    // [utest->swdd~grpc-agent-connection-forwards-commands-to-server~1]
+    #[tokio::test]
+    async fn utest_to_server_command_forward_from_proto_to_ankaios_returns_goodbye() {
+        let (server_tx, mut server_rx) = mpsc::channel::<ToServer>(common::CHANNEL_CAPACITY);
+
+        let mut mock_grpc_ex_request_streaming =
+            MockGRPCToServerStreaming::new(LinkedList::from([Some(grpc_api::ToServer {
+                to_server_enum: Some(ToServerEnum::Goodbye(grpc_api::Goodbye {})),
+            })]));
+
+        let forward_result = forward_from_proto_to_ankaios(
+            fixtures::AGENT_NAMES[0].to_string(),
+            &mut mock_grpc_ex_request_streaming,
+            server_tx,
+        )
+        .await;
+        assert_eq!(forward_result.unwrap(), StreamTermination::Goodbye);
+
+        assert_eq!(
+            server_rx.recv().await,
+            Some(ToServer::Goodbye(commands::Goodbye {
+                connection_name: fixtures::AGENT_NAMES[0].to_string()
+            }))
+        );
+        assert_eq!(server_rx.recv().await, None);
+    }
+
+    // [utest->swdd~grpc-agent-connection-forwards-commands-to-server~1]
+    #[tokio::test]
+    async fn utest_to_server_command_forward_from_proto_to_ankaios_returns_end_of_stream() {
+        let (server_tx, mut server_rx) = mpsc::channel::<ToServer>(common::CHANNEL_CAPACITY);
+
+        let mut mock_grpc_ex_request_streaming =
+            MockGRPCToServerStreaming::new(LinkedList::from([None]));
+
+        let forward_result = forward_from_proto_to_ankaios(
+            fixtures::AGENT_NAMES[0].to_string(),
+            &mut mock_grpc_ex_request_streaming,
+            server_tx,
+        )
+        .await;
+        assert_eq!(forward_result.unwrap(), StreamTermination::EndOfStream);
+
+        assert_eq!(server_rx.recv().await, None);
     }
 
     // [utest->swdd~grpc-agent-connection-forwards-commands-to-server~1]

@@ -8,17 +8,29 @@ box gRPC Communication Middleware #DarkGray
     box gRPC Server
         participant "gRPC Server" as grpc_server
         participant "gRPC Agent Connection" as agent_connection
+        participant "gRPC Commander Connection" as commander_connection
     end box
 end box
 
 activate ankaios_server
 activate agent_connection
+activate commander_connection
 
 ... Startup ...
 
-== Ankaios Agent not reachable ==
+== Ankaios Agent connection closed or interrupted ==
 
 agent_connection ->> agent_connection ++: stop listening to \n messages from Agent
-agent_connection ->> ankaios_server --++: AgentGone
+opt from server channel still belongs to the closing connection
+    agent_connection ->> agent_connection: remove from server channel
+    agent_connection ->> ankaios_server --++: AgentGone
+end
 deactivate agent_connection
+
+== Commander connection closed or interrupted without Goodbye ==
+
+commander_connection ->> commander_connection ++: stop listening to \n messages from commander
+commander_connection ->> commander_connection: remove from server channel
+commander_connection ->> ankaios_server --++: CommanderGone
+deactivate commander_connection
 @enduml
