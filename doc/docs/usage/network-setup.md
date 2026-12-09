@@ -9,8 +9,14 @@
 
 ## Secure the connection with mTLS
 
- Mutual TLS (mTLS) is a security protocol that verifies both the client and server identities before establishing a connection. In Ankaios mTLS can be used to secure communication between the server, agent and ank CLI over the network.
+ Mutual TLS (mTLS) authenticates both ends of the connection and encrypts traffic between the Ankaios server, agents and CLI.
  The CLI can also connect over the network without mTLS; see [Use network communication without TLS](#use-network-communication-without-tls) below.
+
+!!! warning "Cluster credentials grant administrative access"
+
+    Authenticated agents and CLI clients can read and change desired state cluster-wide. Checking an agent's certificate name does not limit that access. Use a dedicated cluster CA and protect client keys as administrator credentials.
+
+    The administrative privileges of agents are required to enable forwarding authorized [Control Interface requests](../reference/control-interface.md#authorization) to the server so that a workload with the right permissions can add, remove, or modify workloads on other agents, including on remote nodes.
 
  This section describes how to switch to network communication, create certificates and **enable mTLS**.
 
