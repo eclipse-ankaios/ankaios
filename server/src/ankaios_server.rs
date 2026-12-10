@@ -722,7 +722,9 @@ impl AnkaiosServer {
         update_mask: Vec<String>,
     ) -> Option<StateGenerationResult> {
         let Some(new_state) = new_state else {
-            log::warn!("The UpdateStateRequest does not contain a new state -> ignoring the request");
+            log::warn!(
+                "The UpdateStateRequest does not contain a new state -> ignoring the request"
+            );
             self.to_agents
                 .error(
                     request_id.to_owned(),
@@ -735,20 +737,24 @@ impl AnkaiosServer {
 
         // [impl->swdd~update-desired-state-with-update-mask~1]
         // [impl->swdd~update-desired-state-empty-update-mask~1]
-        let state_generation_result = match self
-            .server_state
-            .generate_new_state(new_state, update_mask)
-        {
-            Ok(state_generation_result) => state_generation_result,
-            Err(error_msg) => {
-                log::error!("Update rejected: '{error_msg}'",);
-                self.to_agents
-                    .error(request_id.to_owned(), format!("Update rejected: '{error_msg}'"))
-                    .await
-                    .unwrap_or_illegal_state();
-                return None;
-            }
-        };
+        let state_generation_result =
+            match self
+                .server_state
+                .generate_new_state(new_state, update_mask, &self.agent_map)
+            {
+                Ok(state_generation_result) => state_generation_result,
+                Err(error_msg) => {
+                    log::error!("Update rejected: '{error_msg}'",);
+                    self.to_agents
+                        .error(
+                            request_id.to_owned(),
+                            format!("Update rejected: '{error_msg}'"),
+                        )
+                        .await
+                        .unwrap_or_illegal_state();
+                    return None;
+                }
+            };
 
         // [impl->swdd~update-desired-state-with-invalid-version~1]
         // [impl->swdd~update-desired-state-with-missing-version~1]
@@ -1184,7 +1190,7 @@ mod tests {
             .expect_generate_new_state()
             .once()
             .in_sequence(&mut seq)
-            .returning(move |_, _| {
+            .returning(move |_, _, _| {
                 Ok(StateGenerationResult {
                     new_desired_state: new_desired_state.clone(),
                     ..Default::default()
@@ -1212,7 +1218,7 @@ mod tests {
             .expect_generate_new_state()
             .once()
             .in_sequence(&mut seq)
-            .returning(move |_, _| {
+            .returning(move |_, _, _| {
                 Ok(StateGenerationResult {
                     new_desired_state: fixed_desired_state.clone(),
                     ..Default::default()
@@ -1591,7 +1597,7 @@ mod tests {
         mock_server_state
             .expect_generate_new_state()
             .once()
-            .returning(move |_, _| {
+            .returning(move |_, _, _| {
                 Ok(StateGenerationResult {
                     new_desired_state: updated_desired_state.clone(),
                     ..Default::default()
@@ -1707,7 +1713,7 @@ mod tests {
         mock_server_state
             .expect_generate_new_state()
             .once()
-            .returning(move |_, _| {
+            .returning(move |_, _, _| {
                 Ok(StateGenerationResult {
                     new_desired_state: updated_desired_state.clone(),
                     ..Default::default()
@@ -1810,7 +1816,7 @@ mod tests {
         mock_server_state
             .expect_generate_new_state()
             .once()
-            .returning(move |_, _| {
+            .returning(move |_, _, _| {
                 Ok(StateGenerationResult {
                     new_desired_state: updated_desired_state.clone(),
                     ..Default::default()
@@ -1927,7 +1933,7 @@ mod tests {
         mock_server_state
             .expect_generate_new_state()
             .once()
-            .returning(move |_, _| {
+            .returning(move |_, _, _| {
                 Ok(StateGenerationResult {
                     new_desired_state: generated_desired_state.clone(),
                     new_agent_map: changed_agent_map.clone(),
@@ -2049,7 +2055,7 @@ mod tests {
         mock_server_state
             .expect_generate_new_state()
             .once()
-            .returning(move |_, _| {
+            .returning(move |_, _, _| {
                 Ok(StateGenerationResult {
                     new_desired_state: generated_desired_state.clone(),
                     ..Default::default()
@@ -2725,7 +2731,7 @@ mod tests {
             .expect_generate_new_state()
             .once()
             .in_sequence(&mut seq)
-            .returning(move |_, _| {
+            .returning(move |_, _, _| {
                 Ok(StateGenerationResult {
                     new_desired_state: updated_desired_state.clone(),
                     ..Default::default()
@@ -2947,7 +2953,7 @@ mod tests {
         mock_server_state
             .expect_generate_new_state()
             .once()
-            .return_once(move |_, _| {
+            .return_once(move |_, _, _| {
                 Ok(StateGenerationResult {
                     new_desired_state,
                     ..Default::default()
@@ -3018,7 +3024,7 @@ mod tests {
         mock_server_state
             .expect_generate_new_state()
             .once()
-            .return_once(move |_, _| {
+            .return_once(move |_, _, _| {
                 Ok(StateGenerationResult {
                     new_desired_state,
                     ..Default::default()
@@ -3138,7 +3144,7 @@ mod tests {
         mock_server_state
             .expect_generate_new_state()
             .once()
-            .returning(move |_, _| Ok(StateGenerationResult::default()));
+            .returning(move |_, _, _| Ok(StateGenerationResult::default()));
         mock_server_state
             .expect_update()
             .once()
@@ -3242,7 +3248,7 @@ mod tests {
         mock_server_state
             .expect_generate_new_state()
             .once()
-            .returning(move |_, _| Ok(StateGenerationResult::default()));
+            .returning(move |_, _, _| Ok(StateGenerationResult::default()));
 
         mock_server_state
             .expect_update()
@@ -3492,7 +3498,7 @@ mod tests {
         mock_server_state
             .expect_generate_new_state()
             .once()
-            .returning(move |_, _| {
+            .returning(move |_, _, _| {
                 Ok(StateGenerationResult {
                     new_desired_state: updated_desired_state.clone(),
                     ..Default::default()
@@ -4106,7 +4112,7 @@ mod tests {
             .server_state
             .expect_generate_new_state()
             .once()
-            .return_once(move |_, _| Ok(state_generation_result));
+            .return_once(move |_, _, _| Ok(state_generation_result));
         server
             .server_state
             .expect_update()
@@ -4228,7 +4234,7 @@ mod tests {
             .server_state
             .expect_generate_new_state()
             .once()
-            .return_once(move |_, _| Ok(state_generation_result));
+            .return_once(move |_, _, _| Ok(state_generation_result));
         server
             .server_state
             .expect_update()
@@ -4610,20 +4616,6 @@ mod tests {
             .once()
             .return_const(StateSpec::default());
 
-        let agents_clone = update_state.agents.clone();
-        let update_state_clone: CompleteState = update_state.clone().into();
-        mock_server_state
-            .expect_generate_new_state()
-            .with(
-                mockall::predicate::eq(update_state_clone),
-                mockall::predicate::eq(update_mask.clone()),
-            )
-            .returning(move |_, _| {
-                Ok(StateGenerationResult {
-                    new_desired_state: Default::default(),
-                    new_agent_map: agents_clone.clone(),
-                })
-            });
         mock_server_state
             .expect_update()
             .with(
@@ -4640,7 +4632,6 @@ mod tests {
                     ..Default::default()
                 })
             });
-        server.server_state = mock_server_state;
         server.agent_map.agents.insert(
             fixtures::AGENT_NAMES[0].to_string(),
             AgentAttributesSpec {
@@ -4677,6 +4668,23 @@ mod tests {
                 },
             },
         );
+
+        let agents_clone = update_state.agents.clone();
+        let update_state_clone: CompleteState = update_state.clone().into();
+        mock_server_state
+            .expect_generate_new_state()
+            .with(
+                mockall::predicate::eq(update_state_clone),
+                mockall::predicate::eq(update_mask),
+                mockall::predicate::eq(server.agent_map.clone()),
+            )
+            .return_once(move |_, _, _| {
+                Ok(StateGenerationResult {
+                    new_desired_state: Default::default(),
+                    new_agent_map: agents_clone,
+                })
+            });
+        server.server_state = mock_server_state;
 
         let update_state = CompleteStateSpec {
             agents: AgentMapSpec {
