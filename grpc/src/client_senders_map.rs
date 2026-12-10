@@ -80,6 +80,26 @@ impl ClientSendersMap {
             .unwrap_or_illegal_state()
             .remove(name);
     }
+
+    /// Removes the sender stored for `name` only if it belongs to the same channel as `sender`.
+    /// Returns `true` if the sender was removed.
+    ///
+    /// This prevents a closing connection from removing the sender of a newer connection
+    /// that has been registered with the same name in the meantime.
+    pub fn remove_if_same_channel(
+        &self,
+        name: &str,
+        sender: &Sender<Result<FromServer, Status>>,
+    ) -> bool {
+        let mut client_senders = self.client_senders.lock().unwrap_or_illegal_state();
+        let is_same_channel = client_senders
+            .get(name)
+            .is_some_and(|stored_sender| stored_sender.same_channel(sender));
+        if is_same_channel {
+            client_senders.remove(name);
+        }
+        is_same_channel
+    }
 }
 
 impl Default for ClientSendersMap {
@@ -166,6 +186,37 @@ mod tests {
 
         assert!(senders.get("name_1").is_none());
         assert_eq!(senders.get_all_client_names(), vec!["name_2".to_string()]);
+    }
+
+    // [utest->swdd~grpc-agent-connection-sends-agent-gone~2]
+    #[test]
+    fn utest_client_senders_map_remove_if_same_channel_removes_matching_sender() {
+        let senders = ClientSendersMap::new();
+        let sender = create_test_sender();
+        senders.insert("name_1", sender.clone());
+
+        assert!(senders.remove_if_same_channel("name_1", &sender));
+        assert!(senders.get("name_1").is_none());
+    }
+
+    // [utest->swdd~grpc-agent-connection-sends-agent-gone~2]
+    #[test]
+    fn utest_client_senders_map_remove_if_same_channel_keeps_replaced_sender() {
+        let senders = ClientSendersMap::new();
+        let old_sender = create_test_sender();
+        let new_sender = create_test_sender();
+        senders.insert("name_1", old_sender.clone());
+        senders.insert("name_1", new_sender.clone());
+
+        assert!(!senders.remove_if_same_channel("name_1", &old_sender));
+        assert!(senders.get("name_1").unwrap().same_channel(&new_sender));
+    }
+
+    #[test]
+    fn utest_client_senders_map_remove_if_same_channel_non_existing_is_noop() {
+        let senders = ClientSendersMap::new();
+
+        assert!(!senders.remove_if_same_channel("does_not_exist", &create_test_sender()));
     }
 
     #[test]
