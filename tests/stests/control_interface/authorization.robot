@@ -137,6 +137,29 @@ Allow read write rule for workloads except write to simple_existing forbids writ
 
     Then the controller workload requests shall all fail
 
+Allow rule for nginx does not allow writing to all workloads via a wildcard update mask
+    Given the controller workload is allowed to read and write on desiredState.workload.nginx
+
+    When the controller workload updates the state with manifest "${CONFIGS_DIR}/simple_state.yaml" and update mask desiredState.workloads.*
+
+    Then the controller workload requests shall all fail
+
+Deny rule for simple_existing forbids writing to it via a wildcard update mask
+    Given the controller workload is allowed to read and write on desiredState.workloads
+    And the controller workload is forbidden to to write on desiredState.workloads.simple_existing
+
+    When the controller workload updates the state with manifest "${CONFIGS_DIR}/simple_state.yaml" and update mask desiredState.workloads.*
+
+    Then the controller workload requests shall all fail
+
+Deny rule for simple_existing forbids reading it via a wildcard field mask
+    Given the controller workload is allowed to read and write on desiredState.workloads
+    And the controller workload is forbidden to to read on desiredState.workloads.simple_existing
+
+    When the controller workload gets the state of fields desiredState.workloads.*
+
+    Then the controller workload requests shall all fail
+
 Controller workload receives logs
     Given The controller workload can receive logs from simple_existing
     And The controller workload requests the logs of simple_existing

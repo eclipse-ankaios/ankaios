@@ -4212,16 +4212,38 @@ Needs:
 - impl
 - utest
 
-#### Matching of `StateRule` elements
-`swdd~agent-authorizing-matching-rules-elements~1`
+#### Matching of elements of allow `StateRule`s
+`swdd~agent-authorizing-matching-allow-rule-elements~1`
 
 Status: approved
 
-When the Authorizer checks if one segment of an individual entry of the update/field mask of an request matches on segment an individual entry of the filter mask of an allow or deny `StateRule`,
+When the Authorizer checks if one segment of an individual entry of the update/field mask of a request matches one segment of an individual entry of the filter mask of an allow `StateRule`,
 the Authorizer shall consider them matching if one of the following is true:
 
 * both segments are the same
 * the segment of the `StateRule` entry is the wildcards symbol "*"
+
+Tags:
+- Authorizer
+
+Needs:
+- impl
+- utest
+
+#### Matching of elements of deny `StateRule`s
+`swdd~agent-authorizing-matching-deny-rule-elements~1`
+
+Status: approved
+
+When the Authorizer checks if one segment of an individual entry of the update/field mask of a request matches one segment of an individual entry of the filter mask of a deny `StateRule`,
+the Authorizer shall consider them matching if one of the following is true:
+
+* both segments are the same
+* the segment of the `StateRule` entry is the wildcards symbol "*"
+* the segment of the request's entry is the wildcards symbol "*"
+
+Rationale:
+Deny rules must err on the side of caution. If a wildcard in the request's entry were not considered a match against a literal segment of the `StateRule`, a request using a wildcard could slip through a deny rule that was meant to block it. Matching on a wildcard on either side ensures a deny rule cannot be bypassed this way.
 
 Tags:
 - Authorizer

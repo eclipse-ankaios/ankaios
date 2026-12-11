@@ -12,7 +12,6 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-mod path;
 mod path_pattern;
 mod rules;
 
@@ -22,7 +21,7 @@ use ankaios_api::ank_base::{
     AccessRightsRuleEnumSpec, AccessRightsRuleSpec, ControlInterfaceAccessSpec, ReadWriteEnum,
     Request, RequestContent,
 };
-use path_pattern::{AllowPathPattern, DenyPathPattern, PathPatternMatcher};
+use path_pattern::{AllowPathPattern, DenyPathPattern, PathPatternMatcher, parse_sections};
 use rules::{LogRule, StateRule};
 
 use std::{sync::Arc, vec};
@@ -151,7 +150,7 @@ impl Authorizer {
         };
         // [impl->swdd~agent-authorizing-all-elements-of-filter-mask-allowed~1]
         request_mask.iter().all(|path_string| {
-            let path = path_string.as_str().into();
+            let path = parse_sections(path_string.as_str());
 
             // [impl->swdd~agent-authorizing-matching-allow-rules~1]
             let allow_reason = if let (true, reason) = allow_rules.matches(&path) {
