@@ -12,9 +12,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{
-    path::Path,
-    path_pattern::{PathPattern, PathPatternMatchReason, PathPatternMatcher},
+use super::path_pattern::{
+    PathPattern, PathPatternMatchReason, PathPatternMatcher, PathPatternSection,
 };
 
 use ankaios_api::ank_base::WILDCARD_SYMBOL;
@@ -40,7 +39,7 @@ impl<P: PathPattern> StateRule<P> {
 // [impl->swdd~agent-authorizing-matching-allow-rules~1]
 // [impl->swdd~agent-authorizing-matching-deny-rules~1]
 impl<P: PathPattern> PathPatternMatcher for StateRule<P> {
-    fn matches(&self, path: &Path) -> (bool, PathPatternMatchReason) {
+    fn matches(&self, path: &[PathPatternSection]) -> (bool, PathPatternMatchReason) {
         self.patterns
             .iter()
             .find_map(|p| {
@@ -95,36 +94,32 @@ impl From<Vec<String>> for LogRule {
 // [utest->swdd~agent-authorizing-supported-rules~1]
 #[cfg(test)]
 mod test {
-    use super::{super::path::Path, LogRule, StateRule, WILDCARD_SYMBOL};
+    use super::{LogRule, StateRule, WILDCARD_SYMBOL};
     use crate::control_interface::authorizer::path_pattern::{
-        PathPattern, PathPatternMatchReason, PathPatternMatcher, PathPatternSection,
+        PathPattern, PathPatternMatchReason, PathPatternMatcher, PathPatternSection, parse_sections,
     };
 
     struct MockPathPattern {
-        matching_path: Path,
+        matching_path: Vec<PathPatternSection>,
         reason: String,
     }
 
     impl MockPathPattern {
         fn create(pattern: &str, reason: &str) -> Self {
             Self {
-                matching_path: pattern.into(),
+                matching_path: parse_sections(pattern),
                 reason: reason.into(),
             }
         }
     }
 
     impl PathPattern for MockPathPattern {
-        fn matches(&self, other: &Path) -> (bool, PathPatternMatchReason) {
-            if other.sections == self.matching_path.sections {
+        fn matches(&self, other: &[PathPatternSection]) -> (bool, PathPatternMatchReason) {
+            if other == self.matching_path.as_slice() {
                 (true, self.reason.clone())
             } else {
                 (false, String::new())
             }
-        }
-
-        fn sections(&self) -> &Vec<PathPatternSection> {
-            panic!("Not implemented for the mock");
         }
     }
 
@@ -133,7 +128,10 @@ mod test {
     #[test]
     fn utest_empty_state_rule() {
         let rule = StateRule::<MockPathPattern>::create(Vec::new());
-        assert_eq!(rule.matches(&Path::from("some.path")), (false, "".into()));
+        assert_eq!(
+            rule.matches(&parse_sections("some.path")),
+            (false, "".into())
+        );
     }
 
     // [utest->swdd~agent-authorizing-matching-allow-rules~1]
@@ -146,7 +144,7 @@ mod test {
             MockPathPattern::create("pattern.3", "reason3"),
         ]);
         assert_eq!(
-            rule.matches(&Path::from("pattern.2")),
+            rule.matches(&parse_sections("pattern.2")),
             (true, "reason2".into())
         );
     }
@@ -161,7 +159,7 @@ mod test {
             MockPathPattern::create("pattern.3", "reason3"),
         ]);
         assert_eq!(
-            rule.matches(&Path::from("no.matching.pattern")),
+            rule.matches(&parse_sections("no.matching.pattern")),
             (false, "".into())
         );
     }
