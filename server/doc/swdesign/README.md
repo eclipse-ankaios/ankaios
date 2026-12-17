@@ -1786,7 +1786,7 @@ Needs:
 
 Status: approved
 
-When the Ankaios server receives a `Goodbye` or a `CommanderGone` message from the channel provided by the communication middleware, the Ankaios server shall:
+When the Ankaios server receives a `CommanderGone` message from the channel provided by the communication middleware, the Ankaios server shall:
 * trigger the LogCampaignStore to delete the log campaign entry for the cli by providing cli connection name
 * send a `LogsCancelRequest` with the removed cli request ID to the agent channel provided by the communication middleware
 
@@ -1861,7 +1861,7 @@ Needs:
 
 Status: approved
 
-When the Ankaios server receives a `Goodbye` or a `CommanderGone` message from the channel provided by the communication middleware, the Ankaios Server shall request the EventHandler to remove the subscription of the cli by providing the cli connection name.
+When the Ankaios server receives a `CommanderGone` message from the channel provided by the communication middleware, the Ankaios Server shall request the EventHandler to remove the subscription of the cli by providing the cli connection name.
 
 Rationale:
 This serves to prevent subscription corpses that remain in the system when a client disconnects.

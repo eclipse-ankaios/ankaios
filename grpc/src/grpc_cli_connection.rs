@@ -14,7 +14,7 @@
 
 use crate::client_senders_map::ClientSendersMap;
 use crate::grpc_api::{self, cli_connection_server::CliConnection};
-use crate::grpc_commander_connection::send_commander_gone_if_no_goodbye;
+use crate::grpc_commander_connection::retire_commander_connection;
 use crate::to_server::ToServerEnum;
 use crate::to_server_proxy::{GRPCToServerStreaming, forward_from_proto_to_ankaios};
 use common::{check_version_compatibility, to_server_interface};
@@ -104,10 +104,9 @@ impl CliConnection for GRPCCliConnection {
                             "Connection to CLI (name={cli_connection_name}) failed with {result:?}."
                         );
                     }
-                    cli_senders.remove(&cli_connection_name);
-                    send_commander_gone_if_no_goodbye(
+                    retire_commander_connection(
                         cli_connection_name.clone(),
-                        &result,
+                        &cli_senders,
                         &ankaios_tx,
                     )
                     .await;

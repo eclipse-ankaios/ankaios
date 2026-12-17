@@ -17,10 +17,12 @@ use common::std_extensions::IllegalStateResult;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::{Sender, WeakSender};
 use tonic::Status;
 
 type ShareableHashMap<K, V> = Arc<Mutex<HashMap<K, V>>>;
+type ClientSender = Sender<Result<FromServer, Status>>;
+type WeakClientSender = WeakSender<Result<FromServer, Status>>;
 
 #[derive(Debug, Clone)]
 pub struct ClientSendersMap {
@@ -81,24 +83,40 @@ impl ClientSendersMap {
             .remove(name);
     }
 
-    /// Removes the sender stored for `name` only if it belongs to the same channel as `sender`.
-    /// Returns `true` if the sender was removed.
+    /// Stores `sender` for `name` and calls `notify` while still holding the lock.
+    /// `notify` receives `true` if a previously stored sender has been replaced.
     ///
-    /// This prevents a closing connection from removing the sender of a newer connection
-    /// that has been registered with the same name in the meantime.
-    pub fn remove_if_same_channel(
+    /// Holding the lock serializes the registration with [`Self::remove_own_and_notify`],
+    /// so the notifications are queued in the same order as the registration changes.
+    /// `notify` must therefore neither block nor await, e.g. it shall only use reserved permits.
+    pub fn insert_and_notify(&self, name: &str, sender: ClientSender, notify: impl FnOnce(bool)) {
+        let mut client_senders = self.client_senders.lock().unwrap_or_illegal_state();
+        let replaced = client_senders.insert(name.to_owned(), sender).is_some();
+        notify(replaced);
+    }
+
+    /// Removes the sender stored for `name` only if it is `own_sender` and calls `notify`
+    /// while still holding the lock. Returns `true` if the sender has been removed.
+    ///
+    /// A sender that replaced `own_sender` in the meantime is kept and `notify` is not called.
+    /// See [`Self::insert_and_notify`] for the constraints on `notify`.
+    pub fn remove_own_and_notify(
         &self,
         name: &str,
-        sender: &Sender<Result<FromServer, Status>>,
+        own_sender: &WeakClientSender,
+        notify: impl FnOnce(),
     ) -> bool {
         let mut client_senders = self.client_senders.lock().unwrap_or_illegal_state();
-        let is_same_channel = client_senders
-            .get(name)
-            .is_some_and(|stored_sender| stored_sender.same_channel(sender));
-        if is_same_channel {
+        let is_own_sender = own_sender.upgrade().is_some_and(|own_sender| {
+            client_senders
+                .get(name)
+                .is_some_and(|stored_sender| stored_sender.same_channel(&own_sender))
+        });
+        if is_own_sender {
             client_senders.remove(name);
+            notify();
         }
-        is_same_channel
+        is_own_sender
     }
 }
 
@@ -188,35 +206,79 @@ mod tests {
         assert_eq!(senders.get_all_client_names(), vec!["name_2".to_string()]);
     }
 
-    // [utest->swdd~grpc-agent-connection-sends-agent-gone~2]
+    // [utest->swdd~grpc-agent-connection-serializes-registration-changes~1]
     #[test]
-    fn utest_client_senders_map_remove_if_same_channel_removes_matching_sender() {
+    fn utest_client_senders_map_insert_and_notify_reports_new_registration() {
+        let senders = ClientSendersMap::new();
+        let mut replaced = None;
+
+        senders.insert_and_notify("name_1", create_test_sender(), |was_replaced| {
+            replaced = Some(was_replaced)
+        });
+
+        assert_eq!(replaced, Some(false));
+        assert!(senders.get("name_1").is_some());
+    }
+
+    // [utest->swdd~grpc-agent-connection-serializes-registration-changes~1]
+    #[test]
+    fn utest_client_senders_map_insert_and_notify_reports_replaced_registration() {
+        let senders = ClientSendersMap::new();
+        let new_sender = create_test_sender();
+        senders.insert("name_1", create_test_sender());
+        let mut replaced = None;
+
+        senders.insert_and_notify("name_1", new_sender.clone(), |was_replaced| {
+            replaced = Some(was_replaced)
+        });
+
+        assert_eq!(replaced, Some(true));
+        assert!(senders.get("name_1").unwrap().same_channel(&new_sender));
+    }
+
+    // [utest->swdd~grpc-agent-connection-serializes-registration-changes~1]
+    #[test]
+    fn utest_client_senders_map_remove_own_and_notify_removes_own_sender() {
         let senders = ClientSendersMap::new();
         let sender = create_test_sender();
         senders.insert("name_1", sender.clone());
+        let mut notified = false;
 
-        assert!(senders.remove_if_same_channel("name_1", &sender));
+        assert!(senders.remove_own_and_notify("name_1", &sender.downgrade(), || notified = true));
+        assert!(notified);
         assert!(senders.get("name_1").is_none());
     }
 
-    // [utest->swdd~grpc-agent-connection-sends-agent-gone~2]
+    // [utest->swdd~grpc-agent-connection-serializes-registration-changes~1]
     #[test]
-    fn utest_client_senders_map_remove_if_same_channel_keeps_replaced_sender() {
+    fn utest_client_senders_map_remove_own_and_notify_keeps_replacing_sender() {
         let senders = ClientSendersMap::new();
         let old_sender = create_test_sender();
         let new_sender = create_test_sender();
         senders.insert("name_1", old_sender.clone());
         senders.insert("name_1", new_sender.clone());
+        let mut notified = false;
 
-        assert!(!senders.remove_if_same_channel("name_1", &old_sender));
+        assert!(
+            !senders
+                .remove_own_and_notify("name_1", &old_sender.downgrade(), || { notified = true })
+        );
+        assert!(!notified);
         assert!(senders.get("name_1").unwrap().same_channel(&new_sender));
     }
 
+    // [utest->swdd~grpc-agent-connection-serializes-registration-changes~1]
     #[test]
-    fn utest_client_senders_map_remove_if_same_channel_non_existing_is_noop() {
+    fn utest_client_senders_map_remove_own_and_notify_ignores_dropped_sender() {
         let senders = ClientSendersMap::new();
+        let dropped_sender = create_test_sender().downgrade();
+        let stored_sender = create_test_sender();
+        senders.insert("name_1", stored_sender.clone());
+        let mut notified = false;
 
-        assert!(!senders.remove_if_same_channel("does_not_exist", &create_test_sender()));
+        assert!(!senders.remove_own_and_notify("name_1", &dropped_sender, || notified = true));
+        assert!(!notified);
+        assert!(senders.get("name_1").unwrap().same_channel(&stored_sender));
     }
 
     #[test]

@@ -8,6 +8,7 @@ box gRPC Communication Middleware #DarkGray
     box gRPC Server
         participant "gRPC Server" as grpc_server
         participant "gRPC Agent Connection" as agent_connection
+        participant "Agent Senders Map" as agent_senders
         participant "gRPC Commander Connection" as commander_connection
     end box
 end box
@@ -18,19 +19,34 @@ activate commander_connection
 
 ... Startup ...
 
-== Ankaios Agent connection closed or interrupted ==
+== Ankaios Agent connection ends (Goodbye, end of stream or interruption) ==
 
 agent_connection ->> agent_connection ++: stop listening to \n messages from Agent
+agent_connection ->> agent_connection: reserve capacity for AgentGone
+agent_connection -> agent_senders ++: lock
 opt from server channel still belongs to the closing connection
-    agent_connection ->> agent_connection: remove from server channel
-    agent_connection ->> ankaios_server --++: AgentGone
+    agent_connection -> agent_senders: remove from server channel
+    agent_connection ->> ankaios_server: AgentGone
 end
+agent_connection -> agent_senders: unlock
+deactivate agent_senders
 deactivate agent_connection
 
-== Commander connection closed or interrupted without Goodbye ==
+== Ankaios Agent connects again while it is still registered ==
+
+agent_connection ->> agent_connection ++: AgentHello received
+agent_connection ->> agent_connection: reserve capacity for AgentGone and AgentHello
+agent_connection -> agent_senders ++: lock
+agent_connection -> agent_senders: replace from server channel
+agent_connection ->> ankaios_server: AgentGone
+agent_connection ->> ankaios_server: AgentHello
+agent_connection -> agent_senders: unlock
+deactivate agent_senders
+deactivate agent_connection
+
+== Commander connection ends (Goodbye, end of stream or interruption) ==
 
 commander_connection ->> commander_connection ++: stop listening to \n messages from commander
 commander_connection ->> commander_connection: remove from server channel
-commander_connection ->> ankaios_server --++: CommanderGone
-deactivate commander_connection
+commander_connection ->> ankaios_server --: CommanderGone
 @enduml

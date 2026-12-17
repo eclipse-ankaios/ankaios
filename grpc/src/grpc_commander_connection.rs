@@ -14,11 +14,8 @@
 
 use crate::client_senders_map::ClientSendersMap;
 use crate::grpc_api::{self, command_connection_server::CommandConnection};
-use crate::grpc_middleware_error::GrpcMiddlewareError;
 use crate::to_server::ToServerEnum;
-use crate::to_server_proxy::{
-    GRPCToServerStreaming, StreamTermination, forward_from_proto_to_ankaios,
-};
+use crate::to_server_proxy::{GRPCToServerStreaming, forward_from_proto_to_ankaios};
 use common::to_server_interface::ToServerInterface;
 use common::{check_version_compatibility, to_server_interface};
 
@@ -102,10 +99,9 @@ impl CommandConnection for GRPCCommanderConnection {
                             "Connection to commander (name={commander_connection_name}) failed with {result:?}."
                         );
                     }
-                    commander_senders.remove(&commander_connection_name);
-                    send_commander_gone_if_no_goodbye(
+                    retire_commander_connection(
                         commander_connection_name.clone(),
-                        &result,
+                        &commander_senders,
                         &ankaios_tx,
                     )
                     .await;
@@ -122,18 +118,12 @@ impl CommandConnection for GRPCCommanderConnection {
 }
 
 // [impl->swdd~grpc-commander-connection-sends-commander-gone~1]
-pub(crate) async fn send_commander_gone_if_no_goodbye(
+pub(crate) async fn retire_commander_connection(
     connection_name: String,
-    stream_result: &Result<StreamTermination, GrpcMiddlewareError>,
+    commander_senders: &ClientSendersMap,
     to_ankaios_server: &Sender<to_server_interface::ToServer>,
 ) {
-    if matches!(stream_result, Ok(StreamTermination::Goodbye)) {
-        return;
-    }
-
-    log::debug!(
-        "Connection '{connection_name}' closed without a 'Goodbye'. Sending 'CommanderGone'."
-    );
+    commander_senders.remove(&connection_name);
     if let Err(error) = to_ankaios_server.commander_gone(connection_name).await {
         log::error!("Could not inform server about gone commander: '{error}'");
     }
@@ -149,70 +139,37 @@ pub(crate) async fn send_commander_gone_if_no_goodbye(
 
 #[cfg(test)]
 mod tests {
-    use super::send_commander_gone_if_no_goodbye;
-    use crate::grpc_middleware_error::GrpcMiddlewareError;
-    use crate::to_server_proxy::StreamTermination;
+    use super::retire_commander_connection;
+    use crate::client_senders_map::ClientSendersMap;
+    use crate::grpc_api::FromServer;
 
     use common::commands;
     use common::to_server_interface::ToServer;
     use tokio::sync::mpsc;
+    use tonic::Status;
 
     const CONNECTION_NAME: &str = "commander-conn-1";
 
     // [utest->swdd~grpc-commander-connection-sends-commander-gone~1]
     #[tokio::test]
-    async fn utest_send_commander_gone_if_no_goodbye_on_end_of_stream() {
+    async fn utest_retire_commander_connection_removes_sender_and_sends_commander_gone() {
         let (to_server, mut server_rx) = mpsc::channel::<ToServer>(common::CHANNEL_CAPACITY);
+        let commander_senders = ClientSendersMap::new();
+        commander_senders.insert(
+            CONNECTION_NAME,
+            mpsc::channel::<Result<FromServer, Status>>(common::CHANNEL_CAPACITY).0,
+        );
 
-        send_commander_gone_if_no_goodbye(
-            CONNECTION_NAME.to_owned(),
-            &Ok(StreamTermination::EndOfStream),
-            &to_server,
-        )
-        .await;
+        retire_commander_connection(CONNECTION_NAME.to_owned(), &commander_senders, &to_server)
+            .await;
 
+        assert!(commander_senders.get(CONNECTION_NAME).is_none());
         assert_eq!(
             server_rx.try_recv(),
             Ok(ToServer::CommanderGone(commands::CommanderGone {
                 connection_name: CONNECTION_NAME.to_owned()
             }))
         );
-    }
-
-    // [utest->swdd~grpc-commander-connection-sends-commander-gone~1]
-    #[tokio::test]
-    async fn utest_send_commander_gone_if_no_goodbye_on_error() {
-        let (to_server, mut server_rx) = mpsc::channel::<ToServer>(common::CHANNEL_CAPACITY);
-
-        send_commander_gone_if_no_goodbye(
-            CONNECTION_NAME.to_owned(),
-            &Err(GrpcMiddlewareError::ConnectionInterrupted(
-                "connection reset".to_owned(),
-            )),
-            &to_server,
-        )
-        .await;
-
-        assert_eq!(
-            server_rx.try_recv(),
-            Ok(ToServer::CommanderGone(commands::CommanderGone {
-                connection_name: CONNECTION_NAME.to_owned()
-            }))
-        );
-    }
-
-    // [utest->swdd~grpc-commander-connection-sends-commander-gone~1]
-    #[tokio::test]
-    async fn utest_send_commander_gone_if_no_goodbye_skips_after_goodbye() {
-        let (to_server, mut server_rx) = mpsc::channel::<ToServer>(common::CHANNEL_CAPACITY);
-
-        send_commander_gone_if_no_goodbye(
-            CONNECTION_NAME.to_owned(),
-            &Ok(StreamTermination::Goodbye),
-            &to_server,
-        )
-        .await;
-
         assert!(server_rx.try_recv().is_err());
     }
 }
