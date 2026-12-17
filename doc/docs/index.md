@@ -151,4 +151,19 @@ hide:
         </div>
     </div>
     </section>
+    <!-- Funding -->
+    <section class="community-section funding-section">
+    <h2>Funding</h2>
+    <p class="funding-intro">Partly funded by</p>
+    <div class="funding-grid">
+        <div class="funding-column">
+        <img src="assets/BMWK-EU_Gefoerdert2023_en_RGB.png" alt="BMWK EU funded" class="funding-logo funding-logo-bmwk" />
+        </div>
+        <div class="funding-column">
+        <p><em>The publication was partly written within the Shift2SDV project (GA number 101194245) which is supported by the Chips Joint Undertaking and its members, including top-funding by the national authorities of Austria, Denmark, Germany, Greece, Finland, Italy, Netherlands, Poland, Portugal, Spain, Turkey.</em></p>
+        <p><em>Co-funded by the European Union. Views and opinions expressed are however those of the author(s) only and do not necessarily reflect those of the European Union or the Chips Joint Undertaking. Neither the European Union nor the granting authorities can be held responsible for them.</em></p>
+        <img src="assets/chips-ju.png" alt="Chips JU" class="funding-logo funding-logo-chips" />
+        </div>
+    </div>
+    </section>
 </div>
