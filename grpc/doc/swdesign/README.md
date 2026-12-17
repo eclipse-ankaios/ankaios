@@ -823,21 +823,104 @@ The following diagram shows how connection interruptions are handled by the gRPC
 ![Handling connection interruptions](plantuml/seq_handling_connection_interrupts.svg)
 
 #### gRPC Agent Connection send AgentGone to Ankaios Server
-`swdd~grpc-agent-connection-sends-agent-gone~1`
+`swdd~grpc-agent-connection-sends-agent-gone~2`
 
 Status: approved
 
-The gRPC Agent Connection shall send an AgentGone messages to the Ankaios Server if the connection to the gRPC Client gets interrupted.
+When the stream from the gRPC Client ends, either by a `Goodbye` message, by a regular end of the stream or by an interruption, and the stored from server channel of the agent still belongs to the closing connection, the gRPC Agent Connection shall perform the following actions in order:
+
+1. remove the stored from server channel of the agent
+2. send an AgentGone message to the Ankaios Server
+
+Comment:
+The `Goodbye` message is handled by the gRPC Agent Connection and not forwarded to the Ankaios Server.
+If the agent has already connected again, the stored from server channel belongs to the new connection and neither of the actions is performed.
 
 Rationale:
-The Ankaios Server must know if the Agent is gone in order to take appropriate measures.
+The Ankaios Server must know if the Agent is gone in order to take appropriate measures, e.g. cleaning up log campaigns.
+A reconnected agent must not be reported as gone.
 
 Tags:
 - gRPC_Agent_Connection
 
 Needs:
 - impl
+- utest
 - itest
+
+#### gRPC Agent Connection retires the replaced registration of a reconnecting agent
+`swdd~grpc-agent-connection-retires-replaced-registration~1`
+
+Status: approved
+
+When the gRPC Agent Connection receives an AgentHello for an agent that already has a stored from server channel, the gRPC Agent Connection shall send an AgentGone message for the previous connection to the Ankaios Server before forwarding the AgentHello.
+
+Rationale:
+The Ankaios Server must clean up the resources of the previous connection, e.g. its log campaigns, before the agent is registered again.
+As the replaced connection does not send an AgentGone when it ends, exactly one AgentGone is sent per connection.
+
+Tags:
+- gRPC_Agent_Connection
+
+Needs:
+- impl
+- utest
+
+#### gRPC Agent Connection serializes registration changes of an agent
+`swdd~grpc-agent-connection-serializes-registration-changes~1`
+
+Status: approved
+
+The gRPC Agent Connection shall serialize the registration of an agent and the teardown of an agent connection with the same agent name by performing the following actions in order:
+
+1. reserve the capacity for all messages of the change on the channel to the Ankaios Server
+2. while holding the lock of the Agent Senders Map, change the stored from server channel and send the messages using the reserved capacity
+
+Rationale:
+A disconnect and a reconnect of the same agent can happen concurrently.
+Serializing both ensures that the AgentGone and AgentHello messages reach the Ankaios Server in the same order as the registration changes and that a reconnecting agent is not dropped unintentionally.
+As the capacity is reserved before the registration is changed, a canceled registration cannot leave a half-finished change.
+
+Assumptions:
+Sending a message with reserved capacity does neither block nor await and can thus be done while holding the lock.
+
+Considered alternatives:
+- **Asynchronous lock held while sending the messages**: rejected, as a canceled registration could leave the registration changed without the messages being sent.
+- **Sending the messages after releasing the lock**: rejected, as concurrent changes could reach the Ankaios Server in a different order than the registration changes.
+
+Tags:
+- gRPC_Agent_Connection
+- Agent_Senders_Map
+
+Needs:
+- impl
+- utest
+
+#### gRPC Commander Connection sends CommanderGone to Ankaios Server
+`swdd~grpc-commander-connection-sends-commander-gone~1`
+
+Status: approved
+
+When the stream from a commander ends, either by a `Goodbye` message, by a regular end of the stream or by an interruption, the gRPC Commander Connection shall perform the following actions in order:
+
+1. remove the stored from server channel of the commander
+2. send a `CommanderGone` message containing the connection name of the closed connection to the Ankaios Server
+
+Comment:
+The `Goodbye` message is handled by the gRPC Commander Connection and not forwarded to the Ankaios Server.
+The `CommanderGone` message is forwarded via internal communication channels to the Ankaios Server and thus not sent over the network.
+The deprecated CLI connection uses the same message.
+As each commander connection has a unique name, no serialization with a new registration is required.
+
+Rationale:
+The Ankaios Server must clean up the resources of a commander, e.g. its log campaigns and event subscriptions, regardless of how the connection ended.
+
+Tags:
+- gRPC_Commander_Connection
+
+Needs:
+- impl
+- utest
 
 #### gRPC client connection sends ServerGone to Ankaios agent
 `swdd~grpc-client-connection-sends-server-gone-to-agent~1`

@@ -45,8 +45,8 @@ pub struct UpdateWorkload {
     pub deleted_workloads: Vec<DeletedWorkload>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
-pub struct Goodbye {
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct CommanderGone {
     pub connection_name: String,
 }
 

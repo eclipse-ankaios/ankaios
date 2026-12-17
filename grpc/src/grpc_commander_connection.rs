@@ -16,6 +16,7 @@ use crate::client_senders_map::ClientSendersMap;
 use crate::grpc_api::{self, command_connection_server::CommandConnection};
 use crate::to_server::ToServerEnum;
 use crate::to_server_proxy::{GRPCToServerStreaming, forward_from_proto_to_ankaios};
+use common::to_server_interface::ToServerInterface;
 use common::{check_version_compatibility, to_server_interface};
 
 use futures_core::Stream;
@@ -98,7 +99,12 @@ impl CommandConnection for GRPCCommanderConnection {
                             "Connection to commander (name={commander_connection_name}) failed with {result:?}."
                         );
                     }
-                    commander_senders.remove(&commander_connection_name);
+                    retire_commander_connection(
+                        commander_connection_name.clone(),
+                        &commander_senders,
+                        &ankaios_tx,
+                    )
+                    .await;
                     log::debug!(
                         "Connection to commander (name={commander_connection_name}) has been closed."
                     );
@@ -108,5 +114,62 @@ impl CommandConnection for GRPCCommanderConnection {
             }
             _ => Err(Status::invalid_argument("No CommanderHello received.")),
         }
+    }
+}
+
+// [impl->swdd~grpc-commander-connection-sends-commander-gone~1]
+pub(crate) async fn retire_commander_connection(
+    connection_name: String,
+    commander_senders: &ClientSendersMap,
+    to_ankaios_server: &Sender<to_server_interface::ToServer>,
+) {
+    commander_senders.remove(&connection_name);
+    if let Err(error) = to_ankaios_server.commander_gone(connection_name).await {
+        log::error!("Could not inform server about gone commander: '{error}'");
+    }
+}
+
+//////////////////////////////////////////////////////////////////////////////
+//                 ########  #######    #########  #########                //
+//                    ##     ##        ##             ##                    //
+//                    ##     #####     #########      ##                    //
+//                    ##     ##                ##     ##                    //
+//                    ##     #######   #########      ##                    //
+//////////////////////////////////////////////////////////////////////////////
+
+#[cfg(test)]
+mod tests {
+    use super::retire_commander_connection;
+    use crate::client_senders_map::ClientSendersMap;
+    use crate::grpc_api::FromServer;
+
+    use common::commands;
+    use common::to_server_interface::ToServer;
+    use tokio::sync::mpsc;
+    use tonic::Status;
+
+    const CONNECTION_NAME: &str = "commander-conn-1";
+
+    // [utest->swdd~grpc-commander-connection-sends-commander-gone~1]
+    #[tokio::test]
+    async fn utest_retire_commander_connection_removes_sender_and_sends_commander_gone() {
+        let (to_server, mut server_rx) = mpsc::channel::<ToServer>(common::CHANNEL_CAPACITY);
+        let commander_senders = ClientSendersMap::new();
+        commander_senders.insert(
+            CONNECTION_NAME,
+            mpsc::channel::<Result<FromServer, Status>>(common::CHANNEL_CAPACITY).0,
+        );
+
+        retire_commander_connection(CONNECTION_NAME.to_owned(), &commander_senders, &to_server)
+            .await;
+
+        assert!(commander_senders.get(CONNECTION_NAME).is_none());
+        assert_eq!(
+            server_rx.try_recv(),
+            Ok(ToServer::CommanderGone(commands::CommanderGone {
+                connection_name: CONNECTION_NAME.to_owned()
+            }))
+        );
+        assert!(server_rx.try_recv().is_err());
     }
 }

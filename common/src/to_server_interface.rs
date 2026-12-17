@@ -33,7 +33,7 @@ pub enum ToServer {
     Request(Request),
     UpdateWorkloadState(commands::UpdateWorkloadState),
     Stop(commands::Stop),
-    Goodbye(commands::Goodbye),
+    CommanderGone(commands::CommanderGone),
     LogEntriesResponse(String, LogEntriesResponse),
     LogsStopResponse(String, LogsStopResponse),
 }
@@ -98,7 +98,7 @@ pub trait ToServerInterface {
         logs_stop_response: LogsStopResponse,
     ) -> Result<(), ToServerError>;
     async fn event_cancel_request(&self, request_id: String) -> Result<(), ToServerError>;
-    async fn goodbye(&self, connection_name: String) -> Result<(), ToServerError>;
+    async fn commander_gone(&self, connection_name: String) -> Result<(), ToServerError>;
     async fn stop(&self) -> Result<(), ToServerError>;
 }
 
@@ -256,9 +256,11 @@ impl ToServerInterface for ToServerSender {
             .await?)
     }
 
-    async fn goodbye(&self, connection_name: String) -> Result<(), ToServerError> {
+    async fn commander_gone(&self, connection_name: String) -> Result<(), ToServerError> {
         Ok(self
-            .send(ToServer::Goodbye(commands::Goodbye { connection_name }))
+            .send(ToServer::CommanderGone(commands::CommanderGone {
+                connection_name,
+            }))
             .await?)
     }
 
@@ -357,6 +359,23 @@ mod tests {
             rx.recv().await.unwrap(),
             ToServer::AgentGone(commands::AgentGone {
                 agent_name: fixtures::AGENT_NAMES[0].to_string()
+            })
+        )
+    }
+
+    // [utest->swdd~to-server-channel~1]
+    #[tokio::test]
+    async fn utest_to_server_send_commander_gone() {
+        const CONNECTION_NAME: &str = "commander-conn-1";
+        let (tx, mut rx): (ToServerSender, ToServerReceiver) =
+            mpsc::channel(fixtures::TEST_CHANNEL_CAP);
+
+        assert!(tx.commander_gone(CONNECTION_NAME.to_string()).await.is_ok());
+
+        assert_eq!(
+            rx.recv().await.unwrap(),
+            ToServer::CommanderGone(commands::CommanderGone {
+                connection_name: CONNECTION_NAME.to_string()
             })
         )
     }

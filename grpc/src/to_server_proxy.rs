@@ -140,9 +140,10 @@ pub async fn forward_from_proto_to_ankaios(
                 .await?;
             }
 
+            // The connection owner notifies the server about the closed connection,
+            // thus the Goodbye itself is not forwarded.
             ToServerEnum::Goodbye(_goodbye) => {
                 log::trace!("Received Goodbye from '{agent_name}'. Stopping the control loop.");
-                sink.goodbye(agent_name).await?;
                 break;
             }
 
@@ -292,8 +293,10 @@ pub async fn forward_from_ankaios_to_proto(
                     .await?;
             }
 
-            ToServer::Goodbye(_) => {
-                panic!("Goodbye was not expected at this point.");
+            ToServer::CommanderGone(_) => {
+                panic!(
+                    "CommanderGone internal messages is not intended to be sent over the network"
+                );
             }
         }
     }
@@ -565,6 +568,58 @@ mod tests {
         let result = server_rx.recv().await;
 
         assert_eq!(result, None);
+    }
+
+    // [utest->swdd~grpc-agent-connection-forwards-commands-to-server~1]
+    #[tokio::test]
+    async fn utest_to_server_command_forward_from_proto_to_ankaios_stops_on_goodbye() {
+        let (server_tx, mut server_rx) = mpsc::channel::<ToServer>(common::CHANNEL_CAPACITY);
+
+        // the request after the Goodbye shall not be forwarded anymore
+        let mut mock_grpc_ex_request_streaming =
+            MockGRPCToServerStreaming::new(LinkedList::from([
+                Some(grpc_api::ToServer {
+                    to_server_enum: Some(ToServerEnum::Goodbye(grpc_api::Goodbye {})),
+                }),
+                Some(grpc_api::ToServer {
+                    to_server_enum: Some(ToServerEnum::Request(Request {
+                        request_id: "request_id".to_string(),
+                        request_content: Some(RequestContent::LogsCancelRequest(
+                            LogsCancelRequest {},
+                        )),
+                    })),
+                }),
+            ]));
+
+        let forward_result = forward_from_proto_to_ankaios(
+            fixtures::AGENT_NAMES[0].to_string(),
+            &mut mock_grpc_ex_request_streaming,
+            server_tx,
+        )
+        .await;
+        assert!(forward_result.is_ok());
+
+        // the Goodbye is not forwarded to the server
+        assert_eq!(server_rx.recv().await, None);
+    }
+
+    // [utest->swdd~grpc-agent-connection-forwards-commands-to-server~1]
+    #[tokio::test]
+    async fn utest_to_server_command_forward_from_proto_to_ankaios_stops_on_end_of_stream() {
+        let (server_tx, mut server_rx) = mpsc::channel::<ToServer>(common::CHANNEL_CAPACITY);
+
+        let mut mock_grpc_ex_request_streaming =
+            MockGRPCToServerStreaming::new(LinkedList::from([None]));
+
+        let forward_result = forward_from_proto_to_ankaios(
+            fixtures::AGENT_NAMES[0].to_string(),
+            &mut mock_grpc_ex_request_streaming,
+            server_tx,
+        )
+        .await;
+        assert!(forward_result.is_ok());
+
+        assert_eq!(server_rx.recv().await, None);
     }
 
     // [utest->swdd~grpc-agent-connection-forwards-commands-to-server~1]

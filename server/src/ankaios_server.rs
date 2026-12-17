@@ -679,23 +679,26 @@ impl AnkaiosServer {
                         .await
                         .unwrap_or_illegal_state();
                 }
-                ToServer::Goodbye(goodbye) => {
-                    log::debug!("Received 'Goodbye' from '{}'", goodbye.connection_name);
+                ToServer::CommanderGone(commander_gone) => {
+                    log::debug!(
+                        "Received 'CommanderGone' for '{}'",
+                        commander_gone.connection_name
+                    );
 
-                    // [impl->swdd~server-cancels-log-campaign-for-disconnected-cli~1]
+                    // [impl->swdd~server-cancels-log-campaign-for-disconnected-cli~2]
                     let removed_command_log_requests = self
                         .log_campaign_store
-                        .remove_command_log_campaign_entry(&goodbye.connection_name);
+                        .remove_command_log_campaign_entry(&commander_gone.connection_name);
 
                     self.cancel_log_requests_of_disconnected_collector(
-                        &goodbye.connection_name,
+                        &commander_gone.connection_name,
                         removed_command_log_requests,
                     )
                     .await;
 
-                    // [impl->swdd~server-removes-event-subscription-for-disconnected-cli~1]
+                    // [impl->swdd~server-removes-event-subscription-for-disconnected-cli~2]
                     self.event_handler
-                        .remove_command_subscriber(&goodbye.connection_name);
+                        .remove_command_subscriber(&commander_gone.connection_name);
                 }
                 ToServer::Stop(_method_obj) => {
                     log::debug!("Received Stop from communications server");
@@ -941,7 +944,7 @@ impl AnkaiosServer {
     }
 
     // [impl->swdd~server-handles-log-campaign-for-disconnected-agent~1]
-    // [impl->swdd~server-cancels-log-campaign-for-disconnected-cli~1]
+    // [impl->swdd~server-cancels-log-campaign-for-disconnected-cli~2]
     async fn cancel_log_requests_of_disconnected_collector(
         &mut self,
         connection_name: &str,
@@ -3643,7 +3646,7 @@ mod tests {
         assert!(comm_middle_ware_receiver.try_recv().is_err());
     }
 
-    // [utest->swdd~server-cancels-log-campaign-for-disconnected-cli~1]
+    // [utest->swdd~server-cancels-log-campaign-for-disconnected-cli~2]
     #[tokio::test]
     async fn utest_server_sends_logs_cancel_request_on_cli_disconnect() {
         let (to_server, server_receiver) = create_to_server_channel(common::CHANNEL_CAPACITY);
@@ -3667,7 +3670,9 @@ mod tests {
 
         let server_task = tokio::spawn(async move { server.start(None).await });
 
-        let result = to_server.goodbye(COMMAND_CONNECTION_NAME.to_owned()).await;
+        let result = to_server
+            .commander_gone(COMMAND_CONNECTION_NAME.to_owned())
+            .await;
         assert!(result.is_ok());
 
         let from_server_command = comm_middle_ware_receiver.recv().await.unwrap();
@@ -4457,7 +4462,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    // [utest->swdd~server-removes-event-subscription-for-disconnected-cli~1]
+    // [utest->swdd~server-removes-event-subscription-for-disconnected-cli~2]
     #[tokio::test]
     async fn utest_server_removes_event_subscriber_on_cli_disconnect() {
         let (to_server, server_receiver) = create_to_server_channel(common::CHANNEL_CAPACITY);
@@ -4481,7 +4486,7 @@ mod tests {
 
         assert!(
             to_server
-                .goodbye(COMMAND_CONNECTION_NAME.to_owned())
+                .commander_gone(COMMAND_CONNECTION_NAME.to_owned())
                 .await
                 .is_ok()
         );
