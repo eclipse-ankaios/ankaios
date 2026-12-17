@@ -433,6 +433,10 @@ body:has(.hero-section) .md-content h1:first-of-type {
   align-items: center;
 }
 
+.funding-column:first-child {
+  align-self: start;
+}
+
 .funding-column p {
   margin-top: 0;
 }
@@ -445,7 +449,7 @@ body:has(.hero-section) .md-content h1:first-of-type {
 
 .funding-logo-bmwk {
   width: 300px;
-  margin: 0.5rem auto;
+  margin: 0 auto 0.5rem;
 }
 
 .funding-logo-chips {
