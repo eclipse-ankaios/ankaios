@@ -33,7 +33,6 @@ pub enum ToServer {
     Request(Request),
     UpdateWorkloadState(commands::UpdateWorkloadState),
     Stop(commands::Stop),
-    Goodbye(commands::Goodbye),
     CommanderGone(commands::CommanderGone),
     LogEntriesResponse(String, LogEntriesResponse),
     LogsStopResponse(String, LogsStopResponse),
@@ -99,7 +98,6 @@ pub trait ToServerInterface {
         logs_stop_response: LogsStopResponse,
     ) -> Result<(), ToServerError>;
     async fn event_cancel_request(&self, request_id: String) -> Result<(), ToServerError>;
-    async fn goodbye(&self, connection_name: String) -> Result<(), ToServerError>;
     async fn commander_gone(&self, connection_name: String) -> Result<(), ToServerError>;
     async fn stop(&self) -> Result<(), ToServerError>;
 }
@@ -255,12 +253,6 @@ impl ToServerInterface for ToServerSender {
                     EventsCancelRequest {},
                 )),
             }))
-            .await?)
-    }
-
-    async fn goodbye(&self, connection_name: String) -> Result<(), ToServerError> {
-        Ok(self
-            .send(ToServer::Goodbye(commands::Goodbye { connection_name }))
             .await?)
     }
 
