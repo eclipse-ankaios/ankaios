@@ -10,7 +10,7 @@ The standard [installation](<https://eclipse-ankaios.github.io/ankaios/1.1/usage
 
 ## Secure the connection with mTLS
 
-Mutual TLS (mTLS) is a security protocol that verifies both the client and server identities before establishing a connection. In Ankaios mTLS can be used to secure communication between the server, agent and ank CLI over the network. The CLI can also connect over the network without mTLS; see [Use network communication without TLS](<#use-network-communication-without-tls>) below.
+Mutual TLS (mTLS) authenticates both ends of the connection and encrypts traffic between the Ankaios server, agents and CLI. All components can also connect over the network without mTLS. For more information, [Use network communication without TLS](<#use-network-communication-without-tls>) below.
 
 This section describes how to switch to network communication, create certificates and **enable mTLS**.
 
@@ -193,7 +193,11 @@ sudo openssl x509 -req -in "./ank.csr" -CA "/etc/ankaios/certs/ca.pem" -CAkey ".
 
 > [!WARNING]
 >
-> All private key files (`*-key.pem`) should be readable only by their owner, e.g. with `chmod 600`.
+> **Protect cluster credentials**
+>
+> Agent and CLI private keys grant cluster-wide administrative access and allow reading or changing the cluster state. The agent certificate name does not limit this access to the workloads running on that agent. Use a dedicated cluster CA and protect private keys accordingly.
+>
+> All private key files (`*-key.pem`) must be readable only by their owner, e.g. with `chmod 600`.
 
 ### Switch to network communication with mTLS support
 
@@ -201,7 +205,7 @@ To set up Ankaios with mTLS support, you need to supply the necessary mTLS certi
 
 #### Configure `ank-server` and `ank-agent` with mTLS certificates
 
-Replace the default `address` in `/etc/ankaios/ank-server.conf` with a network address and remove `socket_group`, which only applies to Unix domain sockets:
+Replace the default `address` in `/etc/ankaios/ank-server.conf` with a network address. The `socket_group` setting only applies to Unix domain sockets and can be removed; if it is kept, the server logs a warning and ignores it:
 
 ```
 address = '0.0.0.0:25551'
@@ -269,7 +273,7 @@ Or you can also configure the mTLS certificates in the CLI configuration file `~
 >
 > Network communication without TLS is neither authenticated nor encrypted. Since `ank-server` typically runs as root (e.g. via `sudo systemctl`), **any program or user that can reach the port** - every local user on the machine, and every host on the network if the port is not otherwise firewalled - can act as an agent or CLI against the server and start workloads with root privileges. Only use network communication without TLS in isolated test environments such as VMs or containers set up for this purpose. For anything else, secure the connection with mTLS as described above.
 
-Replace the default `address` in `/etc/ankaios/ank-server.conf` and remove `socket_group`, which only applies to Unix domain sockets:
+Replace the default `address` in `/etc/ankaios/ank-server.conf`. The `socket_group` setting only applies to Unix domain sockets and can be removed; if it is kept, the server logs a warning and ignores it:
 
 ```
 address = '0.0.0.0:25551'

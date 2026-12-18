@@ -87,3 +87,11 @@ Explore the complete API documentation
 [💬 Get support](<https://eclipse-ankaios.github.io/ankaios/1.1/support/index.md>)
 
 [🔧 Contributing guide](<https://eclipse-ankaios.github.io/ankaios/1.1/development/build/index.md>)
+
+## Funding
+
+Partly funded by
+
+*The publication was partly written within the Shift2SDV project (GA number 101194245) which is supported by the Chips Joint Undertaking and its members, including top-funding by the national authorities of Austria, Denmark, Germany, Greece, Finland, Italy, Netherlands, Poland, Portugal, Spain, Turkey.*
+
+*Co-funded by the European Union. Views and opinions expressed are however those of the author(s) only and do not necessarily reflect those of the European Union or the Chips Joint Undertaking. Neither the European Union nor the granting authorities can be held responsible for them.*

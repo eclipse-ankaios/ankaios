@@ -421,6 +421,48 @@ body:has(.hero-section) .md-content h1:first-of-type {
   text-decoration: underline;
 }
 
+/* Funding Section */
+.funding-intro {
+  text-align: center;
+}
+
+.funding-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2rem;
+  align-items: center;
+}
+
+.funding-column:first-child {
+  align-self: start;
+}
+
+.funding-column p {
+  margin-top: 0;
+}
+
+.funding-logo {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.funding-logo-bmwk {
+  width: 300px;
+  margin: 0 auto 0.5rem;
+}
+
+.funding-logo-chips {
+  width: 350px;
+  margin: 0.5rem 0 0;
+}
+
+@media (max-width: 768px) {
+  .funding-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Community Section */
 .community-section {
   background: linear-gradient(135deg, rgba(139, 92, 246, 0.03) 0%, rgba(236, 72, 153, 0.03) 100%);

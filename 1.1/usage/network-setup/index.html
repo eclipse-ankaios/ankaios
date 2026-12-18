@@ -2287,8 +2287,8 @@
 <p>For a quicker setup without certificates, intended only for isolated test environments such as VMs or containers set up for this purpose, see <a href="#use-network-communication-without-tls">Use network communication without TLS</a> below. For anything else, secure the connection with mTLS as described next.</p>
 </div>
 <h2 id="secure-the-connection-with-mtls">Secure the connection with mTLS<a class="headerlink" href="#secure-the-connection-with-mtls" title="Permanent link">&para;</a></h2>
-<p>Mutual TLS (mTLS) is a security protocol that verifies both the client and server identities before establishing a connection. In Ankaios mTLS can be used to secure communication between the server, agent and ank CLI over the network.
- The CLI can also connect over the network without mTLS; see <a href="#use-network-communication-without-tls">Use network communication without TLS</a> below.</p>
+<p>Mutual TLS (mTLS) authenticates both ends of the connection and encrypts traffic between the Ankaios server, agents and CLI.
+ All components can also connect over the network without mTLS. For more information, <a href="#use-network-communication-without-tls">Use network communication without TLS</a> below.</p>
 <p>This section describes how to switch to network communication, create certificates and <strong>enable mTLS</strong>.</p>
 <h3 id="prerequisites">Prerequisites<a class="headerlink" href="#prerequisites" title="Permanent link">&para;</a></h3>
 <ul>
@@ -2403,13 +2403,14 @@
 <div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>sudo<span class="w"> </span>openssl<span class="w"> </span>x509<span class="w"> </span>-req<span class="w"> </span>-in<span class="w"> </span><span class="s2">"./ank.csr"</span><span class="w"> </span>-CA<span class="w"> </span><span class="s2">"/etc/ankaios/certs/ca.pem"</span><span class="w"> </span>-CAkey<span class="w"> </span><span class="s2">"./ca-key.pem"</span><span class="w"> </span>-extensions<span class="w"> </span>v3_req<span class="w"> </span>-extfile<span class="w"> </span><span class="s2">"./ank.cnf"</span><span class="w"> </span>-out<span class="w"> </span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.config/ankaios/ank.pem"</span>
 </code></pre></div>
 <div class="admonition warning">
-<p class="admonition-title">Warning</p>
-<p>All private key files (<code>*-key.pem</code>) should be readable only by their owner, e.g. with <code>chmod 600</code>.</p>
+<p class="admonition-title">Protect cluster credentials</p>
+<p>Agent and CLI private keys grant cluster-wide administrative access and allow reading or changing the cluster state. The agent certificate name does not limit this access to the workloads running on that agent. Use a dedicated cluster CA and protect private keys accordingly.</p>
+<p>All private key files (<code>*-key.pem</code>) must be readable only by their owner, e.g. with <code>chmod 600</code>.</p>
 </div>
 <h3 id="switch-to-network-communication-with-mtls-support">Switch to network communication with mTLS support<a class="headerlink" href="#switch-to-network-communication-with-mtls-support" title="Permanent link">&para;</a></h3>
 <p>To set up Ankaios with mTLS support, you need to supply the necessary mTLS certificates to the already installed <code>ank-server</code>, <code>ank-agent</code>, and <code>ank</code> CLI components. Here's a step-by-step guide:</p>
 <h4 id="configure-ank-server-and-ank-agent-with-mtls-certificates">Configure <code>ank-server</code> and <code>ank-agent</code> with mTLS certificates<a class="headerlink" href="#configure-ank-server-and-ank-agent-with-mtls-certificates" title="Permanent link">&para;</a></h4>
-<p>Replace the default <code>address</code> in <code>/etc/ankaios/ank-server.conf</code> with a network address and remove <code>socket_group</code>, which only applies to Unix domain sockets:</p>
+<p>Replace the default <code>address</code> in <code>/etc/ankaios/ank-server.conf</code> with a network address. The <code>socket_group</code> setting only applies to Unix domain sockets and can be removed; if it is kept, the server logs a warning and ignores it:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="n">address</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'0.0.0.0:25551'</span>
 </code></pre></div>
 <p>To use the CA, certificate and key for the server, add the following lines to <code>/etc/ankaios/ank-server.conf</code> and set the <code>insecure</code> flag inside it to <code>false</code>:</p>
@@ -2449,7 +2450,7 @@ In any case, make sure the <code>server_url</code> in there is set to the networ
 <p class="admonition-title">Warning</p>
 <p>Network communication without TLS is neither authenticated nor encrypted. Since <code>ank-server</code> typically runs as root (e.g. via <code>sudo systemctl</code>), <strong>any program or user that can reach the port</strong> - every local user on the machine, and every host on the network if the port is not otherwise firewalled - can act as an agent or CLI against the server and start workloads with root privileges. Only use network communication without TLS in isolated test environments such as VMs or containers set up for this purpose. For anything else, secure the connection with mTLS as described above.</p>
 </div>
-<p>Replace the default <code>address</code> in <code>/etc/ankaios/ank-server.conf</code> and remove <code>socket_group</code>, which only applies to Unix domain sockets:</p>
+<p>Replace the default <code>address</code> in <code>/etc/ankaios/ank-server.conf</code>. The <code>socket_group</code> setting only applies to Unix domain sockets and can be removed; if it is kept, the server logs a warning and ignores it:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="n">address</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'0.0.0.0:25551'</span>
 <a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a><span class="n">insecure</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
 </code></pre></div>
