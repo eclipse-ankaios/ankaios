@@ -5,7 +5,9 @@ on:
 jobs:
   compare_requirements:
     name: Compare requirements with main branch
-    permissions: write-all
+    permissions:
+      contents: read
+      pull-requests: write
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/eclipse-ankaios/devcontainer-base:1.4.0
@@ -25,8 +27,13 @@ jobs:
             echo "diff=false" >> $GITHUB_OUTPUT
           fi
       - name: Comment on PR if diff has been found and no label 'ignore-req-tracing' is present
-        if: steps.compare.outputs.diff == 'true' && ! contains( github.event.pull_request.labels.*.name, 'ignore-req-tracing')
+        if: steps.compare.outputs.diff == 'true' && ! contains( github.event.pull_request.labels.*.name, 'ignore-req-tracing') && github.event.pull_request.head.repo.full_name == github.repository
         uses: peter-evans/create-or-update-comment@e8674b075228eee787fea43ef493e45ece1004c9 # v5.0.0
         with:
           issue-number: ${{ github.event.pull_request.number }}
           body-path: comment.md
+      - name: Report uncovered requirements for fork PRs
+        if: steps.compare.outputs.diff == 'true' && ! contains( github.event.pull_request.labels.*.name, 'ignore-req-tracing') && github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::warning::Uncovered requirements found; see the job summary."
+          cat comment.md >> "$GITHUB_STEP_SUMMARY"
