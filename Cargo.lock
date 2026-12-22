@@ -998,6 +998,7 @@ dependencies = [
  "common",
  "env_logger",
  "futures-core",
+ "futures-util",
  "hyper-util",
  "log",
  "mockall",

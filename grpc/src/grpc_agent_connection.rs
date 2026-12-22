@@ -12,9 +12,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::client_senders_map::ClientSendersMap;
+use crate::client_senders_map::{ClientSendersMap, ConnectionRetirement, response_stream};
 use crate::grpc_api::{self, agent_connection_server::AgentConnection, to_server::ToServerEnum};
-use crate::to_server_proxy::{GRPCToServerStreaming, forward_from_proto_to_ankaios};
+use crate::to_server_proxy::{GRPCToServerStreaming, forward_messages};
 
 use ankaios_api::ank_base::Tags;
 use common::check_version_compatibility;
@@ -24,9 +24,8 @@ use common::to_server_interface::ToServer;
 
 use futures_core::Stream;
 use std::pin::Pin;
+use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::SendError;
-use tokio::sync::mpsc::{Sender, WeakSender};
-use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::CertificateDer;
 use tonic::{Request, Response, Status};
 
@@ -132,10 +131,10 @@ impl AgentConnection for GRPCAgentConnection {
                     || sans.contains(&agent_name)
                     || sans.contains(&String::from("*"))
                 {
-                    register_agent(
+                    let retirement = register_agent(
                         agent_name.clone(),
                         tags.unwrap_or_default(),
-                        new_agent_sender.clone(),
+                        new_agent_sender,
                         &self.agent_senders,
                         &self.to_ankaios_server,
                     )
@@ -145,46 +144,46 @@ impl AgentConnection for GRPCAgentConnection {
                         Status::unavailable("The Ankaios server is not available.")
                     })?;
 
-                    // A weak reference identifies this connection's registration without
-                    // keeping the response stream to the agent open.
-                    let own_agent_sender = new_agent_sender.downgrade();
-                    drop(new_agent_sender);
+                    let mut retired = retirement.clone();
+                    let owner = retirement.clone();
                     // [impl->swdd~grpc-agent-connection-forwards-commands-to-server~1]
                     let _x = tokio::spawn(async move {
                         let mut stream = GRPCToServerStreaming::new(stream);
-                        if let Err(error) = forward_from_proto_to_ankaios(
-                            agent_name.clone(),
+                        let forward = forward_messages(
+                            &agent_name,
                             &mut stream,
-                            ankaios_tx.clone(),
-                        )
-                        .await
-                        {
+                            &ankaios_tx,
+                            Some((&agent_senders, &owner)),
+                        );
+                        // [impl->swdd~grpc-agent-connection-rejects-forwarding-from-replaced-stream~1]
+                        let result = tokio::select! {
+                            biased;
+                            _ = retired.changed() => return,
+                            result = forward => result,
+                        };
+                        if let Err(error) = result {
                             log::warn!(
                                 "Connection to agent '{agent_name}' interrupted with error: {error}"
                             );
                         }
 
-                        handle_agent_stream_end(
-                            agent_name,
-                            &own_agent_sender,
-                            &agent_senders,
-                            &ankaios_tx,
-                        )
-                        .await;
+                        handle_agent_stream_end(agent_name, &owner, &agent_senders, &ankaios_tx)
+                            .await;
                     });
+
+                    // [impl->swdd~grpc-agent-connection-responds-with-from-server-channel-rx~1]
+                    Ok(Response::new(Box::pin(response_stream(
+                        new_agent_receiver,
+                        retirement,
+                    ))))
                 } else {
-                    return Err(Status::unauthenticated(format!(
+                    Err(Status::unauthenticated(format!(
                         "Agent name '{agent_name}' does not match SAN {sans:?} in agent certificates!"
-                    )));
+                    )))
                 }
-                Ok(Response::new(Box::pin(ReceiverStream::new(
-                    new_agent_receiver,
-                ))))
             }
             _ => Err(Status::invalid_argument("No AgentHello received.")),
         }
-
-        // [impl->swdd~grpc-agent-connection-responds-with-from-server-channel-rx~1]
     }
 }
 
@@ -199,7 +198,7 @@ async fn register_agent(
     agent_sender: Sender<Result<grpc_api::FromServer, Status>>,
     agent_senders: &ClientSendersMap,
     to_ankaios_server: &Sender<ToServer>,
-) -> Result<(), SendError<()>> {
+) -> Result<ConnectionRetirement, SendError<()>> {
     // Reserve the capacity for AgentGone and AgentHello before changing the registration.
     // If the registration is canceled while waiting, nothing has been changed yet.
     let mut permits = to_ankaios_server.reserve_many(2).await?;
@@ -207,30 +206,33 @@ async fn register_agent(
     let agent_hello_permit = permits.next();
 
     // [impl->swdd~grpc-agent-connection-stores-from-server-channel-tx~1]
-    agent_senders.insert_and_notify(&agent_name.clone(), agent_sender, |replaced| {
-        // [impl->swdd~grpc-agent-connection-retires-replaced-registration~1]
-        if replaced {
-            log::info!("Agent '{agent_name}' connected again. Retiring its previous connection.");
-            if let Some(permit) = agent_gone_permit {
-                permit.send(ToServer::AgentGone(AgentGone {
-                    agent_name: agent_name.clone(),
-                }));
+    let retirement =
+        agent_senders.insert_and_notify(&agent_name.clone(), agent_sender, |replaced| {
+            // [impl->swdd~grpc-agent-connection-retires-replaced-registration~1]
+            if replaced {
+                log::info!(
+                    "Agent '{agent_name}' connected again. Retiring its previous connection."
+                );
+                if let Some(permit) = agent_gone_permit {
+                    permit.send(ToServer::AgentGone(AgentGone {
+                        agent_name: agent_name.clone(),
+                    }));
+                }
             }
-        }
 
-        // [impl->swdd~grpc-agent-connection-forwards-hello-to-ankaios-server~1]
-        if let Some(permit) = agent_hello_permit {
-            permit.send(ToServer::AgentHello(AgentHello { agent_name, tags }));
-        }
-    });
-    Ok(())
+            // [impl->swdd~grpc-agent-connection-forwards-hello-to-ankaios-server~1]
+            if let Some(permit) = agent_hello_permit {
+                permit.send(ToServer::AgentHello(AgentHello { agent_name, tags }));
+            }
+        });
+    Ok(retirement)
 }
 
 // [impl->swdd~grpc-agent-connection-sends-agent-gone~2]
 // [impl->swdd~grpc-agent-connection-serializes-registration-changes~1]
 async fn handle_agent_stream_end(
     agent_name: String,
-    own_agent_sender: &WeakSender<Result<grpc_api::FromServer, Status>>,
+    owner: &ConnectionRetirement,
     agent_senders: &ClientSendersMap,
     to_ankaios_server: &Sender<ToServer>,
 ) {
@@ -238,13 +240,11 @@ async fn handle_agent_stream_end(
     let agent_gone_permit = to_ankaios_server.reserve().await;
 
     let is_own_registration_removed =
-        agent_senders.remove_own_and_notify(&agent_name, own_agent_sender, || {
-            match agent_gone_permit {
-                Ok(permit) => permit.send(ToServer::AgentGone(AgentGone {
-                    agent_name: agent_name.clone(),
-                })),
-                Err(error) => log::error!("Could not inform server about gone agent: '{error}'"),
-            }
+        agent_senders.remove_own_and_notify(&agent_name, owner, || match agent_gone_permit {
+            Ok(permit) => permit.send(ToServer::AgentGone(AgentGone {
+                agent_name: agent_name.clone(),
+            })),
+            Err(error) => log::error!("Could not inform server about gone agent: '{error}'"),
         });
 
     if is_own_registration_removed {
@@ -269,8 +269,9 @@ mod tests {
     use super::{handle_agent_stream_end, register_agent};
     use crate::client_senders_map::ClientSendersMap;
     use crate::grpc_api::FromServer;
+    use crate::to_server_proxy::publish_message;
 
-    use ankaios_api::ank_base::Tags;
+    use ankaios_api::ank_base::{CompleteStateRequest, Request, RequestContent, Tags};
     use ankaios_api::test_utils::fixtures;
     use common::commands::{AgentGone, AgentHello, Stop};
     use common::to_server_interface::ToServer;
@@ -328,9 +329,9 @@ mod tests {
     async fn utest_register_agent_reconnect_retires_old_registration_first() {
         let (to_server, mut server_rx) = mpsc::channel::<ToServer>(common::CHANNEL_CAPACITY);
         let agent_senders = ClientSendersMap::new();
-        let old_agent_sender = generate_test_agent_sender();
         let new_agent_sender = generate_test_agent_sender();
-        agent_senders.insert(fixtures::AGENT_NAMES[0], old_agent_sender.clone());
+        let old_owner =
+            agent_senders.insert(fixtures::AGENT_NAMES[0], generate_test_agent_sender());
 
         register_agent(
             fixtures::AGENT_NAMES[0].to_owned(),
@@ -355,7 +356,7 @@ mod tests {
         // the old stream exits after the reconnect
         handle_agent_stream_end(
             fixtures::AGENT_NAMES[0].to_owned(),
-            &old_agent_sender.downgrade(),
+            &old_owner,
             &agent_senders,
             &to_server,
         )
@@ -377,13 +378,13 @@ mod tests {
     async fn utest_handle_agent_stream_end_before_reconnect_sends_agent_gone_first() {
         let (to_server, mut server_rx) = mpsc::channel::<ToServer>(common::CHANNEL_CAPACITY);
         let agent_senders = ClientSendersMap::new();
-        let old_agent_sender = generate_test_agent_sender();
         let new_agent_sender = generate_test_agent_sender();
-        agent_senders.insert(fixtures::AGENT_NAMES[0], old_agent_sender.clone());
+        let old_owner =
+            agent_senders.insert(fixtures::AGENT_NAMES[0], generate_test_agent_sender());
 
         handle_agent_stream_end(
             fixtures::AGENT_NAMES[0].to_owned(),
-            &old_agent_sender.downgrade(),
+            &old_owner,
             &agent_senders,
             &to_server,
         )
@@ -438,17 +439,58 @@ mod tests {
         assert!(server_rx.try_recv().is_err());
     }
 
+    // [utest->swdd~grpc-agent-connection-rejects-forwarding-from-replaced-stream~1]
+    #[tokio::test]
+    async fn utest_agent_replacement_rejects_request_already_waiting_for_queue_capacity() {
+        let (to_server, mut server_rx) = mpsc::channel::<ToServer>(2);
+        for _ in 0..2 {
+            to_server.send(ToServer::Stop(Stop {})).await.unwrap();
+        }
+        let agent_name = fixtures::AGENT_NAMES[0];
+        let agent_senders = ClientSendersMap::new();
+        let owner = agent_senders.insert(agent_name, generate_test_agent_sender());
+        let request = ToServer::Request(Request {
+            request_id: format!("{agent_name}@workload@subscribe"),
+            request_content: Some(RequestContent::CompleteStateRequest(CompleteStateRequest {
+                field_mask: vec![],
+                subscribe_for_events: true,
+            })),
+        });
+        let mut replacement = std::pin::pin!(register_agent(
+            agent_name.to_owned(),
+            Tags::default(),
+            generate_test_agent_sender(),
+            &agent_senders,
+            &to_server,
+        ));
+        let mut forwarding = std::pin::pin!(publish_message(
+            agent_name,
+            &to_server,
+            Some((&agent_senders, &owner)),
+            request,
+        ));
+        assert!(futures_util::poll!(&mut replacement).is_pending());
+        assert!(futures_util::poll!(&mut forwarding).is_pending());
+
+        assert_eq!(server_rx.try_recv(), Ok(ToServer::Stop(Stop {})));
+        assert_eq!(server_rx.try_recv(), Ok(ToServer::Stop(Stop {})));
+        replacement.await.unwrap();
+        assert_eq!(server_rx.try_recv(), Ok(agent_gone()));
+        assert_eq!(server_rx.try_recv(), Ok(agent_hello()));
+        assert!(!forwarding.await.unwrap());
+        assert!(server_rx.try_recv().is_err());
+    }
+
     // [utest->swdd~grpc-agent-connection-sends-agent-gone~2]
     #[tokio::test]
     async fn utest_handle_agent_stream_end_removes_own_sender_and_sends_agent_gone() {
         let (to_server, mut server_rx) = mpsc::channel::<ToServer>(common::CHANNEL_CAPACITY);
         let agent_senders = ClientSendersMap::new();
-        let agent_sender = generate_test_agent_sender();
-        agent_senders.insert(fixtures::AGENT_NAMES[0], agent_sender.clone());
+        let owner = agent_senders.insert(fixtures::AGENT_NAMES[0], generate_test_agent_sender());
 
         handle_agent_stream_end(
             fixtures::AGENT_NAMES[0].to_owned(),
-            &agent_sender.downgrade(),
+            &owner,
             &agent_senders,
             &to_server,
         )

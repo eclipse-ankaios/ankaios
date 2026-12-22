@@ -13,16 +13,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::ankaios_streaming::GRPCStreaming;
+use crate::client_senders_map::{ClientSendersMap, ConnectionRetirement};
 use crate::grpc_api::{self, to_server::ToServerEnum};
 use crate::grpc_middleware_error::GrpcMiddlewareError;
 
-use ankaios_api::ank_base::{
-    LogsStopResponse, Request, UpdateStateDryRunRequest, UpdateStateRequest,
-    request::RequestContent,
-};
+use ankaios_api::ank_base::{LogsStopResponse, Request, request::RequestContent};
 use common::commands;
+use common::message_size::process_log_entries_response;
 use common::request_id_prepending::prepend_request_id;
-use common::to_server_interface::{ToServer, ToServerInterface, ToServerReceiver, ToServerSender};
+use common::to_server_interface::{ToServer, ToServerReceiver, ToServerSender};
 
 use async_trait::async_trait;
 use tokio::sync::mpsc::Sender;
@@ -45,16 +44,44 @@ impl GRPCStreaming<grpc_api::ToServer> for GRPCToServerStreaming {
     }
 }
 
-// [impl->swdd~grpc-agent-connection-forwards-commands-to-server~1]
 pub async fn forward_from_proto_to_ankaios(
-    agent_name: String,
+    connection_name: String,
     grpc_streaming: &mut impl GRPCStreaming<grpc_api::ToServer>,
     sink: ToServerSender,
+) -> Result<(), GrpcMiddlewareError> {
+    forward_messages(&connection_name, grpc_streaming, &sink, None).await
+}
+
+// [impl->swdd~grpc-agent-connection-rejects-forwarding-from-replaced-stream~1]
+pub(crate) async fn publish_message(
+    connection_name: &str,
+    sink: &ToServerSender,
+    registration: Option<(&ClientSendersMap, &ConnectionRetirement)>,
+    message: ToServer,
+) -> Result<bool, GrpcMiddlewareError> {
+    let permit = sink
+        .reserve()
+        .await
+        .map_err(|error| GrpcMiddlewareError::SendError(error.to_string()))?;
+    if let Some((senders, owner)) = registration {
+        Ok(senders.notify_if_current(connection_name, owner, || permit.send(message)))
+    } else {
+        permit.send(message);
+        Ok(true)
+    }
+}
+
+// [impl->swdd~grpc-agent-connection-forwards-commands-to-server~1]
+pub(crate) async fn forward_messages(
+    agent_name: &str,
+    grpc_streaming: &mut impl GRPCStreaming<grpc_api::ToServer>,
+    sink: &ToServerSender,
+    registration: Option<(&ClientSendersMap, &ConnectionRetirement)>,
 ) -> Result<(), GrpcMiddlewareError> {
     while let Some(message) = grpc_streaming.message().await? {
         log::trace!("REQUEST={message:?}");
 
-        match message
+        let message = match message
             .to_server_enum
             .ok_or(GrpcMiddlewareError::ReceiveError(
                 "Missing to_server".to_string(),
@@ -66,78 +93,43 @@ pub async fn forward_from_proto_to_ankaios(
                 log::debug!("Received Request from '{agent_name}'");
 
                 // [impl->swdd~agent-adds-workload-prefix-id-control-interface-request~1]
-                let request_id = prepend_request_id(request_id.as_ref(), agent_name.as_ref());
-                match request_content.ok_or(GrpcMiddlewareError::ConversionError(format!(
-                    "Request content empty for request ID: '{request_id}'"
-                )))? {
-                    RequestContent::UpdateStateRequest(update_state_request) => {
-                        let UpdateStateRequest {
-                            new_state,
-                            update_mask,
-                        } = *update_state_request;
-                        log::debug!("Received UpdateStateRequest from '{agent_name}'");
-                        match new_state {
-                            Some(new_state) => {
-                                sink.update_state(request_id, new_state, update_mask)
-                                    .await?;
-                            }
-                            None => {
-                                return Err(GrpcMiddlewareError::ConversionError(
-                                    "No CompleteState for forwarding.".to_string(),
-                                ));
-                            }
-                        }
+                let request_id = prepend_request_id(&request_id, agent_name);
+                let request_content = request_content.ok_or_else(|| {
+                    GrpcMiddlewareError::ConversionError(format!(
+                        "Request content empty for request ID: '{request_id}'"
+                    ))
+                })?;
+                match &request_content {
+                    RequestContent::UpdateStateRequest(request) if request.new_state.is_none() => {
+                        return Err(GrpcMiddlewareError::ConversionError(
+                            "No CompleteState for forwarding.".to_string(),
+                        ));
                     }
-                    RequestContent::UpdateStateDryRunRequest(update_state_dry_run_request) => {
-                        let UpdateStateDryRunRequest {
-                            new_state,
-                            update_mask,
-                        } = *update_state_dry_run_request;
-                        log::debug!("Received UpdateStateDryRunRequest from '{agent_name}'");
-                        match new_state {
-                            Some(new_state) => {
-                                sink.update_state_dry_run(request_id, new_state, update_mask)
-                                    .await?;
-                            }
-                            None => {
-                                return Err(GrpcMiddlewareError::ConversionError(
-                                    "No CompleteState for forwarding.".to_string(),
-                                ));
-                            }
-                        }
+                    RequestContent::UpdateStateDryRunRequest(request)
+                        if request.new_state.is_none() =>
+                    {
+                        return Err(GrpcMiddlewareError::ConversionError(
+                            "No CompleteState for forwarding.".to_string(),
+                        ));
                     }
-                    RequestContent::CompleteStateRequest(complete_state_request) => {
-                        log::trace!("Received RequestCompleteState from '{agent_name}'");
-
-                        sink.request_complete_state(request_id, complete_state_request)
-                            .await?;
-                    }
-                    RequestContent::LogsRequest(logs_request) => {
-                        log::trace!("Received LogsRequest from '{agent_name}'");
-                        sink.logs_request(request_id, logs_request).await?;
-                    }
-                    RequestContent::LogsCancelRequest(_logs_stop_request) => {
-                        log::trace!("Received LogsCancelRequest from '{agent_name}'");
-                        sink.logs_cancel_request(request_id).await?;
-                    }
-                    RequestContent::EventsCancelRequest(_event_cancel_request) => {
-                        log::trace!("Received EventsCancelRequest from '{agent_name}'");
-                        sink.event_cancel_request(request_id).await?;
-                    }
+                    _ => {}
                 }
+                ToServer::Request(Request {
+                    request_id,
+                    request_content: Some(request_content),
+                })
             }
 
             ToServerEnum::UpdateWorkloadState(update_workload_state) => {
                 log::trace!("Received UpdateWorkloadState from '{agent_name}'");
 
-                sink.update_workload_state(
-                    update_workload_state
+                ToServer::UpdateWorkloadState(commands::UpdateWorkloadState {
+                    workload_states: update_workload_state
                         .workload_states
                         .into_iter()
                         .filter_map(|x| x.try_into().ok())
                         .collect(),
-                )
-                .await?;
+                })
             }
 
             // The connection owner notifies the server about the closed connection,
@@ -152,37 +144,48 @@ pub async fn forward_from_proto_to_ankaios(
                     "Received AgentLoadStatus from {}",
                     agent_load_status.agent_name
                 );
-                sink.agent_load_status(agent_load_status.into()).await?;
+                ToServer::AgentLoadStatus(agent_load_status.into())
             }
 
             ToServerEnum::LogEntriesResponse(log_entries_response) => {
                 log::trace!("Received LogEntriesResponse from '{agent_name}'");
                 if let Some(logs_response_object) = log_entries_response.log_entries_response {
-                    sink.log_entries_response(
-                        log_entries_response.request_id,
-                        logs_response_object,
-                    )
-                    .await?;
+                    for response in process_log_entries_response(logs_response_object) {
+                        if !publish_message(
+                            agent_name,
+                            sink,
+                            registration,
+                            ToServer::LogEntriesResponse(
+                                log_entries_response.request_id.clone(),
+                                response,
+                            ),
+                        )
+                        .await?
+                        {
+                            return Ok(());
+                        }
+                    }
                 } else {
                     log::warn!(
                         "Received a LogEntriesResponse from '{agent_name}' without actual data"
                     );
                 }
+                continue;
             }
 
             ToServerEnum::LogsStopResponse(logs_stop_response) => {
                 log::trace!("Received LogsStopResponse from '{agent_name}'");
 
                 if let Some(logs_stop_response_object) = logs_stop_response.logs_stop_response {
-                    sink.logs_stop_response(
+                    ToServer::LogsStopResponse(
                         logs_stop_response.request_id,
                         logs_stop_response_object,
                     )
-                    .await?;
                 } else {
                     log::warn!(
                         "Received a LogsStopResponse from '{agent_name}' without actual data"
                     );
+                    continue;
                 }
             }
 
@@ -191,11 +194,16 @@ pub async fn forward_from_proto_to_ankaios(
                     "Received unexpected AgentHello from '{}'.",
                     agent_hello.agent_name
                 );
+                continue;
             }
 
             ToServerEnum::CommanderHello(_) => {
                 log::warn!("Received unexpected CommanderHello.");
+                continue;
             }
+        };
+        if !publish_message(agent_name, sink, registration, message).await? {
+            break;
         }
     }
     Ok(())

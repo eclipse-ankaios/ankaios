@@ -14,19 +14,80 @@
 
 use crate::grpc_api::FromServer;
 use common::std_extensions::IllegalStateResult;
+use futures_core::Stream;
+use futures_util::StreamExt;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc::{Sender, WeakSender};
+use tokio::sync::{
+    mpsc::{Receiver, Sender, error::SendError},
+    watch,
+};
+use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 
-type ShareableHashMap<K, V> = Arc<Mutex<HashMap<K, V>>>;
-type ClientSender = Sender<Result<FromServer, Status>>;
-type WeakClientSender = WeakSender<Result<FromServer, Status>>;
+type ResponseItem = Result<FromServer, Status>;
+pub(crate) type ConnectionRetirement = watch::Receiver<()>;
+
+#[derive(Debug, Clone)]
+pub(crate) struct ClientSender {
+    sender: Sender<ResponseItem>,
+    retirement: ConnectionRetirement,
+}
+
+impl ClientSender {
+    // [impl->swdd~grpc-retirement-unblocks-outbound-forwarding~1]
+    pub(crate) async fn send(&self, message: ResponseItem) -> Result<(), SendError<ResponseItem>> {
+        let mut retirement = self.retirement.clone();
+        tokio::select! {
+            biased;
+            _ = retirement.changed() => Err(SendError(message)),
+            permit = self.sender.reserve() => match permit {
+                Ok(permit) => {
+                    permit.send(message);
+                    Ok(())
+                }
+                Err(_) => Err(SendError(message)),
+            },
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn same_channel(&self, sender: &Sender<ResponseItem>) -> bool {
+        self.sender.same_channel(sender)
+    }
+}
+
+#[derive(Debug)]
+struct ClientRegistration {
+    outbound: ClientSender,
+    // Only the map entry owns the watch sender. Removing it wakes all users of the stream.
+    _retire_on_drop: watch::Sender<()>,
+}
+
+impl ClientRegistration {
+    fn new(sender: Sender<ResponseItem>) -> Self {
+        let (retire_on_drop, retirement) = watch::channel(());
+        Self {
+            outbound: ClientSender { sender, retirement },
+            _retire_on_drop: retire_on_drop,
+        }
+    }
+}
+
+// [impl->swdd~grpc-retirement-unblocks-outbound-forwarding~1]
+pub(crate) fn response_stream(
+    receiver: Receiver<ResponseItem>,
+    mut retirement: ConnectionRetirement,
+) -> impl Stream<Item = ResponseItem> {
+    ReceiverStream::new(receiver).take_until(async move {
+        let _ = retirement.changed().await;
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct ClientSendersMap {
-    client_senders: ShareableHashMap<String, Sender<Result<FromServer, Status>>>,
+    client_senders: Arc<Mutex<HashMap<String, ClientRegistration>>>,
 }
 
 // Beside improving readability by hiding the lock steps, this trait helps improve the
@@ -42,29 +103,24 @@ impl ClientSendersMap {
         }
     }
 
-    pub fn get(&self, name: &str) -> Option<Sender<Result<FromServer, Status>>> {
+    pub(crate) fn get(&self, name: &str) -> Option<ClientSender> {
         self.client_senders
             .lock()
             .unwrap_or_illegal_state()
             .get(name)
-            .cloned()
+            .map(|entry| entry.outbound.clone())
     }
 
-    pub fn insert(&self, name: &str, sender: Sender<Result<FromServer, Status>>) {
-        self.client_senders
-            .lock()
-            .unwrap_or_illegal_state()
-            .insert(name.to_owned(), sender)
-            .map_or_else(
-                || {
-                    log::trace!("Successfully added a new client sender.");
-                },
-                |_replaced| {
-                    log::warn!(
-                        "Received a NEW hello from client {name}. Replacing sender for this client."
-                    )
-                },
-            );
+    pub(crate) fn insert(&self, name: &str, sender: Sender<ResponseItem>) -> ConnectionRetirement {
+        self.insert_and_notify(name, sender, |replaced| {
+            if replaced {
+                log::warn!(
+                    "Received a NEW hello from client {name}. Replacing sender for this client."
+                );
+            } else {
+                log::trace!("Successfully added a new client sender.");
+            }
+        })
     }
 
     pub fn get_all_client_names(&self) -> Vec<String> {
@@ -89,34 +145,64 @@ impl ClientSendersMap {
     /// Holding the lock serializes the registration with [`Self::remove_own_and_notify`],
     /// so the notifications are queued in the same order as the registration changes.
     /// `notify` must therefore neither block nor await, e.g. it shall only use reserved permits.
-    pub fn insert_and_notify(&self, name: &str, sender: ClientSender, notify: impl FnOnce(bool)) {
-        let mut client_senders = self.client_senders.lock().unwrap_or_illegal_state();
-        let replaced = client_senders.insert(name.to_owned(), sender).is_some();
-        notify(replaced);
-    }
-
-    /// Removes the sender stored for `name` only if it is `own_sender` and calls `notify`
-    /// while still holding the lock. Returns `true` if the sender has been removed.
-    ///
-    /// A sender that replaced `own_sender` in the meantime is kept and `notify` is not called.
-    /// See [`Self::insert_and_notify`] for the constraints on `notify`.
-    pub fn remove_own_and_notify(
+    pub(crate) fn insert_and_notify(
         &self,
         name: &str,
-        own_sender: &WeakClientSender,
+        sender: Sender<ResponseItem>,
+        notify: impl FnOnce(bool),
+    ) -> ConnectionRetirement {
+        let registration = ClientRegistration::new(sender);
+        let retirement = registration.outbound.retirement.clone();
+        let mut client_senders = self.client_senders.lock().unwrap_or_illegal_state();
+        let replaced = client_senders
+            .insert(name.to_owned(), registration)
+            .is_some();
+        notify(replaced);
+        retirement
+    }
+
+    /// Removes the registration stored for `name` only if it belongs to `owner` and calls `notify`
+    /// while still holding the lock. Returns `true` if the sender has been removed.
+    ///
+    /// A newer registration is kept and `notify` is not called.
+    /// See [`Self::insert_and_notify`] for the constraints on `notify`.
+    pub(crate) fn remove_own_and_notify(
+        &self,
+        name: &str,
+        owner: &ConnectionRetirement,
         notify: impl FnOnce(),
     ) -> bool {
-        let mut client_senders = self.client_senders.lock().unwrap_or_illegal_state();
-        let is_own_sender = own_sender.upgrade().is_some_and(|own_sender| {
-            client_senders
-                .get(name)
-                .is_some_and(|stored_sender| stored_sender.same_channel(&own_sender))
-        });
-        if is_own_sender {
-            client_senders.remove(name);
+        self.with_own_registration(name, owner, |senders| {
+            senders.remove(name);
             notify();
+        })
+    }
+
+    // [impl->swdd~grpc-agent-connection-rejects-forwarding-from-replaced-stream~1]
+    pub(crate) fn notify_if_current(
+        &self,
+        name: &str,
+        owner: &ConnectionRetirement,
+        notify: impl FnOnce(),
+    ) -> bool {
+        self.with_own_registration(name, owner, |_| notify())
+    }
+
+    fn with_own_registration(
+        &self,
+        name: &str,
+        owner: &ConnectionRetirement,
+        action: impl FnOnce(&mut HashMap<String, ClientRegistration>),
+    ) -> bool {
+        let mut client_senders = self.client_senders.lock().unwrap_or_illegal_state();
+        if client_senders
+            .get(name)
+            .is_some_and(|entry| entry.outbound.retirement.same_channel(owner))
+        {
+            action(&mut client_senders);
+            return true;
         }
-        is_own_sender
+        false
     }
 }
 
@@ -240,11 +326,10 @@ mod tests {
     #[test]
     fn utest_client_senders_map_remove_own_and_notify_removes_own_sender() {
         let senders = ClientSendersMap::new();
-        let sender = create_test_sender();
-        senders.insert("name_1", sender.clone());
+        let owner = senders.insert("name_1", create_test_sender());
         let mut notified = false;
 
-        assert!(senders.remove_own_and_notify("name_1", &sender.downgrade(), || notified = true));
+        assert!(senders.remove_own_and_notify("name_1", &owner, || notified = true));
         assert!(notified);
         assert!(senders.get("name_1").is_none());
     }
@@ -253,16 +338,12 @@ mod tests {
     #[test]
     fn utest_client_senders_map_remove_own_and_notify_keeps_replacing_sender() {
         let senders = ClientSendersMap::new();
-        let old_sender = create_test_sender();
         let new_sender = create_test_sender();
-        senders.insert("name_1", old_sender.clone());
+        let old_owner = senders.insert("name_1", create_test_sender());
         senders.insert("name_1", new_sender.clone());
         let mut notified = false;
 
-        assert!(
-            !senders
-                .remove_own_and_notify("name_1", &old_sender.downgrade(), || { notified = true })
-        );
+        assert!(!senders.remove_own_and_notify("name_1", &old_owner, || notified = true));
         assert!(!notified);
         assert!(senders.get("name_1").unwrap().same_channel(&new_sender));
     }
@@ -271,12 +352,13 @@ mod tests {
     #[test]
     fn utest_client_senders_map_remove_own_and_notify_ignores_dropped_sender() {
         let senders = ClientSendersMap::new();
-        let dropped_sender = create_test_sender().downgrade();
+        let old_owner = senders.insert("name_1", create_test_sender());
+        senders.remove("name_1");
         let stored_sender = create_test_sender();
         senders.insert("name_1", stored_sender.clone());
         let mut notified = false;
 
-        assert!(!senders.remove_own_and_notify("name_1", &dropped_sender, || notified = true));
+        assert!(!senders.remove_own_and_notify("name_1", &old_owner, || notified = true));
         assert!(!notified);
         assert!(senders.get("name_1").unwrap().same_channel(&stored_sender));
     }

@@ -13,7 +13,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::ankaios_streaming::GRPCStreaming;
-use crate::client_senders_map::ClientSendersMap;
+use crate::client_senders_map::{ClientSender, ClientSendersMap};
 use crate::grpc_api::{self, from_server::FromServerEnum};
 use crate::grpc_middleware_error::GrpcMiddlewareError;
 
@@ -131,6 +131,78 @@ pub async fn forward_from_proto_to_ankaios(
     Ok(())
 }
 
+// [impl->swdd~grpc-server-logs-undelivered-client-messages~1]
+async fn send_to_client(sender: &ClientSender, receiver_name: &str, message: FromServerEnum) {
+    if let Err(error) = sender
+        .send(Ok(grpc_api::FromServer {
+            from_server_enum: Some(message),
+        }))
+        .await
+    {
+        let summary = error
+            .0
+            .as_ref()
+            .ok()
+            .and_then(|message| message.from_server_enum.as_ref())
+            .map_or_else(|| "gRPC message".to_owned(), undelivered_message_summary);
+        log::warn!("Could not send {summary} to '{receiver_name}': {error}");
+    }
+}
+
+fn undelivered_message_summary(message: &FromServerEnum) -> String {
+    fn workload_names<'a>(
+        instances: impl Iterator<Item = Option<&'a WorkloadInstanceName>>,
+    ) -> Vec<&'a str> {
+        instances
+            .flatten()
+            .map(|instance| instance.workload_name.as_str())
+            .collect()
+    }
+
+    match message {
+        FromServerEnum::ServerHello(hello) => format!(
+            "ServerHello (added: {:?})",
+            workload_names(
+                hello
+                    .added_workloads
+                    .iter()
+                    .map(|w| w.instance_name.as_ref())
+            )
+        ),
+        FromServerEnum::UpdateWorkload(update) => format!(
+            "UpdateWorkload (added: {:?}, deleted: {:?})",
+            workload_names(
+                update
+                    .added_workloads
+                    .iter()
+                    .map(|w| w.instance_name.as_ref())
+            ),
+            workload_names(
+                update
+                    .deleted_workloads
+                    .iter()
+                    .map(|w| w.instance_name.as_ref())
+            )
+        ),
+        FromServerEnum::UpdateWorkloadState(update) => format!(
+            "UpdateWorkloadState (workloads: {:?})",
+            workload_names(
+                update
+                    .workload_states
+                    .iter()
+                    .map(|w| w.instance_name.as_ref())
+            )
+        ),
+        FromServerEnum::Response(response) => {
+            format!("Response for request {:?}", response.request_id)
+        }
+        FromServerEnum::LogsRequest(request) => format!("LogsRequest {:?}", request.request_id),
+        FromServerEnum::LogsCancelRequest(request) => {
+            format!("LogsCancelRequest {:?}", request.request_id)
+        }
+    }
+}
+
 // [impl->swdd~grpc-server-forwards-from-server-messages-to-grpc-client~1]
 pub async fn forward_from_ankaios_to_proto(
     agent_senders: &ClientSendersMap,
@@ -145,24 +217,18 @@ pub async fn forward_from_ankaios_to_proto(
                 let agent_name = method_obj.agent_name.unwrap_or(String::default());
 
                 if let Some(sender) = agent_senders.get(&agent_name) {
-                    let result = sender
-                        .send(Ok(grpc_api::FromServer {
-                            from_server_enum: Some(FromServerEnum::ServerHello(
-                                grpc_api::ServerHello {
-                                    added_workloads: method_obj
-                                        .added_workloads
-                                        .into_iter()
-                                        .map(|x| x.into())
-                                        .collect(),
-                                },
-                            )),
-                        }))
-                        .await;
-                    if result.is_err() {
-                        log::warn!(
-                            "Could not send added workloads to started agent '{agent_name}'",
-                        );
-                    }
+                    send_to_client(
+                        &sender,
+                        &agent_name,
+                        FromServerEnum::ServerHello(grpc_api::ServerHello {
+                            added_workloads: method_obj
+                                .added_workloads
+                                .into_iter()
+                                .map(|x| x.into())
+                                .collect(),
+                        }),
+                    )
+                    .await;
                 } else {
                     log::warn!("Unknown agent with name: '{agent_name}'");
                 }
@@ -196,19 +262,15 @@ pub async fn forward_from_ankaios_to_proto(
                     let response_content: Option<ResponseContent> = response.response_content;
                     log::trace!("Sending response to '{receiver_name}': {response_content:?}.");
 
-                    let result = sender
-                        .send(Ok(grpc_api::FromServer {
-                            from_server_enum: Some(
-                                grpc_api::from_server::FromServerEnum::Response(Response {
-                                    request_id,
-                                    response_content,
-                                }),
-                            ),
-                        }))
-                        .await;
-                    if result.is_err() {
-                        log::warn!("Could not send response to '{receiver_name}'",);
-                    }
+                    send_to_client(
+                        &sender,
+                        &receiver_name,
+                        FromServerEnum::Response(Response {
+                            request_id,
+                            response_content,
+                        }),
+                    )
+                    .await;
                 } else {
                     log::warn!("Unknown response receiver with name: '{receiver_name}'");
                 }
@@ -261,18 +323,14 @@ async fn distribute_workload_states_to_agents(
             log::trace!(
                 "Sending workload states to agent '{agent_name}': {filtered_workload_states:?}."
             );
-            let result = sender
-                .send(Ok(grpc_api::FromServer {
-                    from_server_enum: Some(FromServerEnum::UpdateWorkloadState(
-                        grpc_api::UpdateWorkloadState {
-                            workload_states: filtered_workload_states,
-                        },
-                    )),
-                }))
-                .await;
-            if result.is_err() {
-                log::warn!("Could not send workload states to agent '{agent_name}'",);
-            }
+            send_to_client(
+                &sender,
+                &agent_name,
+                FromServerEnum::UpdateWorkloadState(grpc_api::UpdateWorkloadState {
+                    workload_states: filtered_workload_states,
+                }),
+            )
+            .await;
         } else {
             log::info!(
                 "Skipping sending workload states to agent '{agent_name}'. Agent disappeared in the meantime."
@@ -333,25 +391,15 @@ async fn distribute_workloads_to_agents(
             log::trace!(
                 "Sending added and deleted workloads to agent '{agent_name}'.\n\tAdded workloads: {added_workloads:?}.\n\tDeleted workloads: {deleted_workloads:?}."
             );
-            let result = sender
-                .send(Ok(grpc_api::FromServer {
-                    from_server_enum: Some(FromServerEnum::UpdateWorkload(
-                        grpc_api::UpdateWorkload {
-                            added_workloads: added_workloads
-                                .into_iter()
-                                .map(|x| x.into())
-                                .collect(),
-                            deleted_workloads: deleted_workloads
-                                .into_iter()
-                                .map(|x| x.into())
-                                .collect(),
-                        },
-                    )),
-                }))
-                .await;
-            if result.is_err() {
-                log::warn!("Could not send added and deleted workloads to agent '{agent_name}'",);
-            }
+            send_to_client(
+                &sender,
+                &agent_name,
+                FromServerEnum::UpdateWorkload(grpc_api::UpdateWorkload {
+                    added_workloads: added_workloads.into_iter().map(|x| x.into()).collect(),
+                    deleted_workloads: deleted_workloads.into_iter().map(|x| x.into()).collect(),
+                }),
+            )
+            .await;
         } else {
             log::info!(
                 "Agent {agent_name} not found, workloads not sent. Waiting for agent to connect."
@@ -374,17 +422,15 @@ async fn distribute_log_requests_to_agent(
         };
         if let Some(sender) = agent_senders.get(&agent) {
             log::trace!("Sending logs request '{logs_requests_for_agent:?}' to agent '{agent}'");
-            let res = sender
-                .send(Ok(grpc_api::FromServer {
-                    from_server_enum: Some(FromServerEnum::LogsRequest(grpc_api::LogsRequest {
-                        request_id: request_id.clone(),
-                        logs_request: Some(logs_requests_for_agent),
-                    })),
-                }))
-                .await;
-            if let Err(err) = res {
-                log::warn!("Could not send logs request to agent '{agent}': {err:?}")
-            }
+            send_to_client(
+                &sender,
+                &agent,
+                FromServerEnum::LogsRequest(grpc_api::LogsRequest {
+                    request_id: request_id.clone(),
+                    logs_request: Some(logs_requests_for_agent),
+                }),
+            )
+            .await;
         }
     }
 }
@@ -400,18 +446,14 @@ async fn distribute_log_cancel_requests_to_agent(
                 request_id.clone(),
                 agent
             );
-            let res = sender
-                .send(Ok(grpc_api::FromServer {
-                    from_server_enum: Some(FromServerEnum::LogsCancelRequest(
-                        grpc_api::LogsCancelRequest {
-                            request_id: request_id.clone(),
-                        },
-                    )),
-                }))
-                .await;
-            if let Err(err) = res {
-                log::warn!("Could not send logs cancel request to agent '{agent}': {err:?}")
-            }
+            send_to_client(
+                &sender,
+                &agent,
+                FromServerEnum::LogsCancelRequest(grpc_api::LogsCancelRequest {
+                    request_id: request_id.clone(),
+                }),
+            )
+            .await;
         } else {
             log::debug!("Sender for agent '{agent}' gone while iterating all agents");
             continue;
@@ -441,7 +483,9 @@ fn group_workload_instance_names_by_agent(
 mod tests {
     extern crate serde;
     extern crate tonic;
-    use super::{forward_from_ankaios_to_proto, forward_from_proto_to_ankaios};
+    use super::{
+        forward_from_ankaios_to_proto, forward_from_proto_to_ankaios, undelivered_message_summary,
+    };
     use crate::grpc_api::{self, FromServer, UpdateWorkload, from_server::FromServerEnum};
     use crate::{client_senders_map::ClientSendersMap, from_server_proxy::GRPCStreaming};
 
@@ -471,6 +515,56 @@ mod tests {
         Receiver<Result<FromServer, tonic::Status>>,
         ClientSendersMap,
     );
+
+    // [utest->swdd~grpc-server-logs-undelivered-client-messages~1]
+    #[test]
+    fn utest_undelivered_workload_update_lists_affected_workloads_without_configuration() {
+        let update = FromServerEnum::UpdateWorkload(UpdateWorkload {
+            added_workloads: vec![grpc_api::AddedWorkload {
+                instance_name: Some(WorkloadInstanceName {
+                    workload_name: "added_workload".to_owned(),
+                    ..Default::default()
+                }),
+                workload: Some(Workload {
+                    runtime_config: Some("example configuration".to_owned()),
+                    ..Default::default()
+                }),
+            }],
+            deleted_workloads: vec![grpc_api::DeletedWorkload {
+                instance_name: Some(WorkloadInstanceName {
+                    workload_name: "deleted_workload".to_owned(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+        });
+
+        assert_eq!(
+            undelivered_message_summary(&update),
+            "UpdateWorkload (added: [\"added_workload\"], deleted: [\"deleted_workload\"])"
+        );
+    }
+
+    // [utest->swdd~grpc-server-logs-undelivered-client-messages~1]
+    #[test]
+    fn utest_undelivered_response_identifies_request_without_response_content() {
+        let response = FromServerEnum::Response(Response {
+            request_id: "request-42".to_owned(),
+            response_content: Some(ResponseContent::LogEntriesResponse(
+                ank_base::LogEntriesResponse {
+                    log_entries: vec![ank_base::LogEntry {
+                        message: "example workload log line".to_owned(),
+                        ..Default::default()
+                    }],
+                },
+            )),
+        });
+
+        assert_eq!(
+            undelivered_message_summary(&response),
+            "Response for request \"request-42\""
+        );
+    }
 
     fn create_test_setup(agent_name: &str) -> TestSetup {
         let (to_manager, manager_receiver) =
