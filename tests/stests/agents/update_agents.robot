@@ -25,7 +25,8 @@ ${agent_name}       agent_A
 *** Test Cases ***
 
 # [stest->swdd~server-state-updates-agent-tags~1]
-Test Ankaios updates only agent tags through state updates
+# [stest->swdd~server-updates-individual-agent-tags~1]
+Test Ankaios updates only the masked agent tag
     [Setup]           Run Keywords    Setup Ankaios for Control Interface test
 
     # Preconditions: Start server and agent with initial tags
@@ -39,7 +40,7 @@ Test Ankaios updates only agent tags through state updates
 
     # Action: Update state via control interface tester
     And the controller workload is allowed to write on agents
-    And the controller workload updates the state with manifest "${CONFIGS_DIR}/update_agent_tags.yaml" and update mask agents
+    And the controller workload updates the state with manifest "${CONFIGS_DIR}/update_agent_tags.yaml" and update mask agents.${agent_name}.tags.location
     And the controller workload shall execute successfully on running system
 
     # Verify updated state
@@ -49,8 +50,8 @@ Test Ankaios updates only agent tags through state updates
 
     When user triggers "ank get state"
     Then the agent "${agent_name}" shall have tag "location" with value "on-car"
-    And the agent "${agent_name}" shall have tag "new_tag" with value "value"
-    And the agent "${agent_name}" shall not have tag "type"
+    And the agent "${agent_name}" shall have tag "type" with value "AI-agent"
+    And the agent "${agent_name}" shall not have tag "new_tag"
     And the agent "agent_C" shall not exist
 
     [Teardown]    Clean up Ankaios

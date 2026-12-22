@@ -418,6 +418,7 @@ impl ServerState {
         &self,
         updated_state: CompleteState,
         update_mask: Vec<String>,
+        agent_map: &AgentMapSpec,
     ) -> Result<StateGenerationResult, UpdateStateError> {
         // [impl->swdd~update-desired-state-empty-update-mask~1]
         if update_mask.is_empty() {
@@ -434,14 +435,19 @@ impl ServerState {
         }
 
         // [impl->swdd~update-desired-state-with-update-mask~1]
-        let old_state: Object = (&self.state).try_into().map_err(|err| {
+        let mut new_state: Object = (&self.state).try_into().map_err(|err| {
             UpdateStateError::ResultInvalid(format!("Failed to parse current state, '{err}'"))
+        })?;
+        // [impl->swdd~server-updates-individual-agent-tags~1]
+        let agents = yaml_serde::to_value(agent_map).map_err(|err| {
+            UpdateStateError::ResultInvalid(format!("Failed to serialize current agents, '{err}'"))
+        })?;
+        new_state.set(&"agents".into(), agents).map_err(|err| {
+            UpdateStateError::ResultInvalid(format!("Failed to set current agents, '{err}'"))
         })?;
         let state_from_update: Object = updated_state.try_into().map_err(|err| {
             UpdateStateError::ResultInvalid(format!("Failed to parse new state, '{err}'"))
         })?;
-
-        let mut new_state = old_state.clone();
 
         for field in update_mask {
             let field: Path = field.into();
@@ -454,12 +460,9 @@ impl ServerState {
             }
         }
 
-        let new_complete_state: CompleteStateSpec =
-            new_state.clone().try_into().map_err(|err| {
-                UpdateStateError::ResultInvalid(format!(
-                    "Could not parse into CompleteState: '{err}'"
-                ))
-            })?;
+        let new_complete_state: CompleteStateSpec = new_state.try_into().map_err(|err| {
+            UpdateStateError::ResultInvalid(format!("Could not parse into CompleteState: '{err}'"))
+        })?;
 
         Ok(StateGenerationResult {
             new_desired_state: new_complete_state.desired_state,
@@ -527,7 +530,7 @@ mod tests {
         WorkloadMapSpec, WorkloadNamed, WorkloadStateSpec, WorkloadStatesMapSpec,
     };
     use ankaios_api::test_utils::{
-        fixtures, generate_test_complete_state, generate_test_config_map,
+        fixtures, generate_test_agent_map, generate_test_complete_state, generate_test_config_map,
         generate_test_proto_complete_state, generate_test_state_from_workloads,
         generate_test_workload, generate_test_workload_named,
         generate_test_workload_named_with_params, generate_test_workload_named_with_runtime_config,
@@ -1054,7 +1057,7 @@ mod tests {
             ..Default::default()
         };
         let state_generation_result = server_state
-            .generate_new_state(update_state.clone(), update_mask)
+            .generate_new_state(update_state.clone(), update_mask, &AgentMapSpec::default())
             .unwrap();
 
         let expected_desired_state: StateSpec =
@@ -1063,6 +1066,50 @@ mod tests {
             expected_desired_state,
             state_generation_result.new_desired_state
         );
+    }
+
+    // [utest->swdd~server-updates-individual-agent-tags~1]
+    #[test]
+    fn utest_server_state_generate_new_state_applies_agent_tag_masks() {
+        let server_state = ServerState::default();
+        let mut agent_map = generate_test_agent_map("agent_A");
+        agent_map
+            .agents
+            .get_mut("agent_A")
+            .unwrap()
+            .tags
+            .tags
+            .insert("location".into(), "cloud".into());
+
+        let replacement = "agents: {agent_A: {tags: {location: edge}}}";
+        let cases: [(_, _, &[_]); 3] = [
+            (
+                "agents.agent_A.tags.location",
+                replacement,
+                &[("type", "agent"), ("location", "edge")],
+            ),
+            ("agents.agent_A.tags.location", "{}", &[("type", "agent")]),
+            ("agents.agent_A.tags", replacement, &[("location", "edge")]),
+        ];
+
+        for (mask, update, expected_tags) in cases {
+            let result = server_state
+                .generate_new_state(
+                    yaml_serde::from_str(update).unwrap(),
+                    vec![mask.into()],
+                    &agent_map,
+                )
+                .unwrap();
+            let mut expected = agent_map.clone();
+            expected.agents.get_mut("agent_A").unwrap().tags.tags = expected_tags
+                .iter()
+                .map(|&(key, value)| (key.into(), value.into()))
+                .collect();
+            assert_eq!(
+                result.new_agent_map, expected,
+                "mask: {mask}, update: {update}"
+            );
+        }
     }
 
     // [utest->swdd~update-desired-state-with-update-mask~1]
@@ -1097,7 +1144,7 @@ mod tests {
         };
 
         let state_generation_result = server_state
-            .generate_new_state(update_state.into(), update_mask)
+            .generate_new_state(update_state.into(), update_mask, &AgentMapSpec::default())
             .unwrap();
 
         assert_eq!(
@@ -1138,7 +1185,7 @@ mod tests {
         };
 
         let state_generation_result = server_state
-            .generate_new_state(update_state.into(), update_mask)
+            .generate_new_state(update_state.into(), update_mask, &AgentMapSpec::default())
             .unwrap();
 
         assert_eq!(
@@ -1165,7 +1212,11 @@ mod tests {
         let expected = state_with_updated_config.clone();
 
         let state_generation_result = server_state
-            .generate_new_state(state_with_updated_config.into(), update_mask)
+            .generate_new_state(
+                state_with_updated_config.into(),
+                update_mask,
+                &AgentMapSpec::default(),
+            )
             .unwrap();
 
         assert_eq!(
@@ -1199,7 +1250,7 @@ mod tests {
         };
 
         let state_generation_result = server_state
-            .generate_new_state(update_state.into(), update_mask)
+            .generate_new_state(update_state.into(), update_mask, &AgentMapSpec::default())
             .unwrap();
 
         assert_eq!(
@@ -1224,7 +1275,7 @@ mod tests {
         };
 
         let state_generation_result = server_state
-            .generate_new_state(update_state.into(), update_mask)
+            .generate_new_state(update_state.into(), update_mask, &AgentMapSpec::default())
             .unwrap();
 
         assert_eq!(
@@ -1245,7 +1296,11 @@ mod tests {
             state: old_state.clone(),
             ..Default::default()
         };
-        let result = server_state.generate_new_state(update_state.into(), update_mask);
+        let result = server_state.generate_new_state(
+            update_state.into(),
+            update_mask,
+            &AgentMapSpec::default(),
+        );
         assert!(result.is_err());
         assert_eq!(
             UpdateStateError::FieldNotFound(field_mask.into()),
@@ -1265,7 +1320,11 @@ mod tests {
             state: old_state.clone(),
             ..Default::default()
         };
-        let result = server_state.generate_new_state(update_state.into(), update_mask);
+        let result = server_state.generate_new_state(
+            update_state.into(),
+            update_mask,
+            &AgentMapSpec::default(),
+        );
         assert!(result.is_err());
         assert_eq!(
             UpdateStateError::FieldNotFound("".into()),
@@ -1284,7 +1343,7 @@ mod tests {
         let new_complete_state: CompleteState = expected_complete_state.clone().into();
 
         let state_generation_result = server_state
-            .generate_new_state(new_complete_state, vec![])
+            .generate_new_state(new_complete_state, vec![], &AgentMapSpec::default())
             .unwrap();
         assert_eq!(
             state_generation_result.new_desired_state,
@@ -1763,7 +1822,7 @@ mod tests {
         };
 
         let result = server_state
-            .generate_new_state(update_state.clone(), update_mask)
+            .generate_new_state(update_state.clone(), update_mask, &AgentMapSpec::default())
             .unwrap();
 
         // The result should only reflect the desiredState, not the effectiveState
@@ -1792,7 +1851,7 @@ mod tests {
         };
 
         let result = server_state
-            .generate_new_state(update_state, update_mask)
+            .generate_new_state(update_state, update_mask, &AgentMapSpec::default())
             .unwrap();
 
         // Desired state should remain unchanged — effectiveState writes are ignored
