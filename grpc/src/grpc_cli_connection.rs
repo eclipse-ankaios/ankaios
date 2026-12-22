@@ -12,7 +12,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::client_senders_map::ClientSendersMap;
+use crate::client_senders_map::{ClientSendersMap, response_stream};
 use crate::grpc_api::{self, cli_connection_server::CliConnection};
 use crate::grpc_commander_connection::retire_commander_connection;
 use crate::to_server::ToServerEnum;
@@ -22,7 +22,6 @@ use common::{check_version_compatibility, to_server_interface};
 use futures_core::Stream;
 use std::pin::Pin;
 use tokio::sync::mpsc::Sender;
-use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 /// Deprecated: use [`crate::grpc_commander_connection::GRPCCommanderConnection`] instead.
@@ -89,7 +88,7 @@ impl CliConnection for GRPCCliConnection {
                     Status::failed_precondition(err)})?;
 
                 // [impl->swdd~grpc-commander-connection-stores-from-server-channel-tx~1]
-                self.cli_senders.insert(&cli_connection_name, new_sender);
+                let retirement = self.cli_senders.insert(&cli_connection_name, new_sender);
                 // [impl->swdd~grpc-commander-connection-forwards-commands-to-server~1]
                 let _x = tokio::spawn(async move {
                     let mut stream = GRPCToServerStreaming::new(stream);
@@ -113,7 +112,10 @@ impl CliConnection for GRPCCliConnection {
                     log::debug!("Connection to CLI (name={cli_connection_name}) has been closed.");
                 });
                 // [impl->swdd~grpc-commander-connection-responds-with-from-server-channel-rx~1]
-                Ok(Response::new(Box::pin(ReceiverStream::new(new_receiver))))
+                Ok(Response::new(Box::pin(response_stream(
+                    new_receiver,
+                    retirement,
+                ))))
             }
             _ => Err(Status::invalid_argument("No CommanderHello received.")),
         }

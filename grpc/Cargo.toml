@@ -15,6 +15,7 @@ tonic = { version = "0.14", features = ["tls-ring"] }
 tonic-prost = "0.14"
 prost = "0.14"
 futures-core = "0.3"
+futures-util = "0.3"
 async-trait = "0.1"
 tokio = { version = "1.41", features = [
     "macros",

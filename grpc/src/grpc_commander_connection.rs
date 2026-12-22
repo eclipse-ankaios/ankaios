@@ -12,7 +12,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::client_senders_map::ClientSendersMap;
+use crate::client_senders_map::{ClientSendersMap, response_stream};
 use crate::grpc_api::{self, command_connection_server::CommandConnection};
 use crate::to_server::ToServerEnum;
 use crate::to_server_proxy::{GRPCToServerStreaming, forward_from_proto_to_ankaios};
@@ -22,7 +22,6 @@ use common::{check_version_compatibility, to_server_interface};
 use futures_core::Stream;
 use std::pin::Pin;
 use tokio::sync::mpsc::Sender;
-use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 #[derive(Debug)]
@@ -83,7 +82,8 @@ impl CommandConnection for GRPCCommanderConnection {
                     Status::failed_precondition(err)})?;
 
                 // [impl->swdd~grpc-commander-connection-stores-from-server-channel-tx~1]
-                self.commander_senders
+                let retirement = self
+                    .commander_senders
                     .insert(&commander_connection_name, new_sender);
                 // [impl->swdd~grpc-commander-connection-forwards-commands-to-server~1]
                 let _x = tokio::spawn(async move {
@@ -110,7 +110,10 @@ impl CommandConnection for GRPCCommanderConnection {
                     );
                 });
                 // [impl->swdd~grpc-commander-connection-responds-with-from-server-channel-rx~1]
-                Ok(Response::new(Box::pin(ReceiverStream::new(new_receiver))))
+                Ok(Response::new(Box::pin(response_stream(
+                    new_receiver,
+                    retirement,
+                ))))
             }
             _ => Err(Status::invalid_argument("No CommanderHello received.")),
         }

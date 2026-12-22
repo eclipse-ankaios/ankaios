@@ -1874,15 +1874,15 @@ Needs:
 - impl
 - utest
 
-#### Server removes event subscription for disconnected cli
-`swdd~server-removes-event-subscription-for-disconnected-cli~2`
+#### Server removes event subscriptions for a disconnected command connection
+`swdd~server-removes-event-subscription-for-disconnected-cli~3`
 
 Status: approved
 
-When the Ankaios server receives a `CommanderGone` message from the channel provided by the communication middleware, the Ankaios Server shall request the EventHandler to remove the subscription of the cli by providing the cli connection name.
+When the Ankaios server receives a `CommanderGone` message from the communication middleware, the Ankaios server shall request the EventHandler to remove the subscriptions for that connection before sending any log cancellation messages for it.
 
 Rationale:
-This serves to prevent subscription corpses that remain in the system when a client disconnects.
+Event subscription cleanup must not wait for capacity to send log cancellation messages.
 
 Tags:
 - AnkaiosServer

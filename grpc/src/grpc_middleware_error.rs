@@ -29,6 +29,7 @@ pub enum GrpcMiddlewareError {
     ConversionError(String),
     ServerNotAvailable(String),
     ConnectionInterrupted(String),
+    LocalAgentManagerClosed,
     CertificateError(String),
     TLSError(String),
     VersionMismatch(String),
@@ -112,6 +113,12 @@ impl fmt::Display for GrpcMiddlewareError {
             }
             GrpcMiddlewareError::ConnectionInterrupted(message) => {
                 write!(f, "Connection interrupted: '{message}'")
+            }
+            GrpcMiddlewareError::LocalAgentManagerClosed => {
+                write!(
+                    f,
+                    "Could not deliver ServerGone: the local agent manager channel is closed"
+                )
             }
             GrpcMiddlewareError::CertificateError(message) => {
                 write!(f, "Certificate error: '{message}'")

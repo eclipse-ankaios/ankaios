@@ -292,6 +292,9 @@ Status: approved
 
 The gRPC Client shall retry the gRPC Agent Connection to gRPC Server upon connection loss with a timeout of 1 second.
 
+Comment:
+The reconnect sequence applies only if the local agent manager can be notified of the connection loss.
+
 Tags:
 - gRPC_Client
 
@@ -732,6 +735,23 @@ Needs:
 - impl
 - itest
 
+#### gRPC Server logs undelivered client messages
+`swdd~grpc-server-logs-undelivered-client-messages~1`
+
+Status: approved
+
+When a send to a gRPC client fails, the gRPC Server shall log a warning identifying the recipient, message type, and applicable request ID or workload names without logging the message payload.
+
+Rationale:
+Identifiers help diagnose missed messages without exposing workload configuration or log contents.
+
+Tags:
+- gRPC_Server
+
+Needs:
+- impl
+- utest
+
 #### gRPC Server uses Common to sort Commands according to agents
 `swdd~grpc-server-sorts-commands-according-agents~1`
 
@@ -896,6 +916,28 @@ Needs:
 - impl
 - utest
 
+#### gRPC Agent Connection stops forwarding from a replaced stream
+`swdd~grpc-agent-connection-rejects-forwarding-from-replaced-stream~1`
+
+Status: approved
+
+When an agent registration is replaced, the gRPC Agent Connection shall stop forwarding messages from the replaced stream, including messages awaiting capacity on the channel to the Ankaios Server.
+
+Comment:
+The connection uses the registration's retirement signal to stop reading and waiting for capacity. Before publishing a message, the connection verifies that it still owns the registration under the same lock used for registration and teardown.
+
+Rationale:
+A late message from the old stream could otherwise recreate a log campaign or event subscription after `AgentGone` has cleaned up the previous connection.
+
+Tags:
+- gRPC_Agent_Connection
+- Agent_Senders_Map
+
+Needs:
+- impl
+- utest
+- itest
+
 #### gRPC Commander Connection sends CommanderGone to Ankaios Server
 `swdd~grpc-commander-connection-sends-commander-gone~1`
 
@@ -922,18 +964,39 @@ Needs:
 - impl
 - utest
 
-#### gRPC client connection sends ServerGone to Ankaios agent
-`swdd~grpc-client-connection-sends-server-gone-to-agent~1`
+#### gRPC retirement unblocks outbound forwarding
+`swdd~grpc-retirement-unblocks-outbound-forwarding~1`
 
 Status: approved
 
-When the gRPC client detects a connection interruption of an Ankaios agent to the Ankaios server, the gRPC client connection shall send a `ServerGone` message to the Ankaios agent.
+When a client registration is removed or replaced, the gRPC server shall close the retired response stream and release outbound sends waiting for capacity on that stream's response channel.
+
+Rationale:
+An unread retired stream must not block delivery of messages such as log cancellations to other clients. This applies to agents, commanders, and the deprecated CLI connection.
+
+Tags:
+- gRPC_Server
+- Agent_Senders_Map
+
+Needs:
+- impl
+- itest
+
+#### gRPC client connection sends ServerGone to Ankaios agent
+`swdd~grpc-client-connection-sends-server-gone-to-agent~2`
+
+Status: approved
+
+When an established connection from an Ankaios agent to the Ankaios server ends, either cleanly or with an error, the gRPC client connection shall perform the following actions in order:
+
+1. Attempt to send exactly one `ServerGone` message to the Ankaios agent.
+2. Return an error without reconnecting if the local agent manager's receiver is closed; otherwise, proceed with reconnection.
 
 Comment:
 The `ServerGone` message is forwarded via internal communication channels to the agent and thus not sent over the network.
 
 Rationale:
-The Ankaios agent must be notified about a connection interruption to the server to handle cleanup procedures.
+The Ankaios agent must be notified when a connection ends so it can stop collecting logs for that connection.
 
 Tags:
 - gRPC_Client

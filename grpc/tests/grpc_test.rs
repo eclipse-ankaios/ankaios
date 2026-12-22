@@ -21,13 +21,16 @@ mod grpc_tests {
         communications_error::CommunicationMiddlewareError,
         communications_server::{CommunicationsServer, ServerConnection},
         config::ServerUrl,
-        from_server_interface::{FromServer, FromServerSender},
+        from_server_interface::{FromServer, FromServerInterface, FromServerSender},
         to_server_interface::{ToServer, ToServerInterface, ToServerReceiver, ToServerSender},
     };
     use grpc::{
-        CommanderHello, Goodbye, ToServer as ProtoToServer,
+        AgentHello, CommanderHello, Goodbye, ToServer as ProtoToServer,
+        agent_connection_client::AgentConnectionClient,
+        cli_connection_client::CliConnectionClient,
         client::GRPCCommunicationsClient,
         command_connection_client::CommandConnectionClient,
+        from_server::FromServerEnum,
         security::{self, PemFileType, TLSConfig, read_pem_file},
         server::GRPCCommunicationsServer,
         to_server::ToServerEnum,
@@ -288,6 +291,287 @@ MC4CAQAwBQYDK2VwBCIEILwDB7W+KEw+UkzfOQA9ghy70Em4ubdS42DLkDmdmYyb
             );
         }
         panic!("Could not start the test gRPC server after {MAX_START_ATTEMPTS} attempts.");
+    }
+
+    async fn open_agent_stream(
+        port: u16,
+        agent_name: &str,
+    ) -> (
+        mpsc::Sender<ProtoToServer>,
+        tonic::Streaming<grpc::FromServer>,
+    ) {
+        let (tx, rx) = mpsc::channel(4);
+        tx.send(ProtoToServer {
+            to_server_enum: Some(ToServerEnum::AgentHello(AgentHello::new(
+                agent_name,
+                HashMap::new(),
+            ))),
+        })
+        .await
+        .unwrap();
+        let response = AgentConnectionClient::connect(format!("http://127.0.0.1:{port}"))
+            .await
+            .unwrap()
+            .connect_agent(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        (tx, response)
+    }
+
+    // [itest->swdd~grpc-agent-connection-rejects-forwarding-from-replaced-stream~1]
+    // [itest->swdd~grpc-agent-connection-sends-agent-gone~2]
+    #[tokio::test]
+    async fn itest_replaced_agent_cannot_resubscribe_and_replacement_can_disconnect() {
+        let (port, mut to_server, _from_server, server) = start_test_grpc_server(None).await;
+        let wait = Duration::from_secs(5);
+        let name = "reconnecting_agent";
+        let hello = Some(ToServer::AgentHello(commands::AgentHello {
+            agent_name: name.to_owned(),
+            tags: Default::default(),
+        }));
+        let gone = Some(ToServer::AgentGone(commands::AgentGone {
+            agent_name: name.to_owned(),
+        }));
+        let (old_tx, mut old_response) = open_agent_stream(port, name).await;
+        assert_eq!(timeout(wait, to_server.recv()).await.unwrap(), hello);
+        let (new_tx, mut new_response) = open_agent_stream(port, name).await;
+        assert_eq!(timeout(wait, to_server.recv()).await.unwrap(), gone);
+        assert_eq!(timeout(wait, to_server.recv()).await.unwrap(), hello);
+
+        let subscription = |id| ProtoToServer {
+            to_server_enum: Some(ToServerEnum::Request(Request {
+                request_id: format!("workload@{id}"),
+                request_content: Some(RequestContent::CompleteStateRequest(CompleteStateRequest {
+                    field_mask: vec![],
+                    subscribe_for_events: true,
+                })),
+            })),
+        };
+        // The old request may already have been canceled by the transport.
+        let _ = old_tx.send(subscription("old")).await;
+        assert!(
+            timeout(wait, old_response.message())
+                .await
+                .unwrap()
+                .unwrap()
+                .is_none()
+        );
+        new_tx.send(subscription("new")).await.unwrap();
+        assert!(matches!(
+            timeout(wait, to_server.recv()).await.unwrap(),
+            Some(ToServer::Request(Request { request_id, .. }))
+                if request_id == format!("{name}@workload@new")
+        ));
+        drop(old_tx);
+        new_tx
+            .send(ProtoToServer {
+                to_server_enum: Some(ToServerEnum::Goodbye(Goodbye {})),
+            })
+            .await
+            .unwrap();
+        assert_eq!(timeout(wait, to_server.recv()).await.unwrap(), gone);
+        assert!(
+            timeout(wait, new_response.message())
+                .await
+                .unwrap()
+                .unwrap()
+                .is_none()
+        );
+        assert!(to_server.try_recv().is_err());
+        server.abort();
+    }
+
+    // [itest->swdd~grpc-client-connection-sends-server-gone-to-agent~2]
+    #[tokio::test]
+    async fn itest_agent_notifies_local_manager_on_clean_eof_before_reconnecting() {
+        let (port, mut to_server, from_server, server) = start_test_grpc_server(None).await;
+        let name = "reconnecting_agent";
+        let wait = Duration::from_secs(5);
+        let (_agent_tx, agent_rx) = mpsc::channel(4);
+        let (manager_tx, mut manager_rx) = mpsc::channel(4);
+        let mut agent = GRPCCommunicationsClient::new_agent_communication(
+            name.to_owned(),
+            ServerUrl::Tcp(format!("http://127.0.0.1:{port}").parse().unwrap()),
+            HashMap::new(),
+            None,
+        )
+        .unwrap();
+        let agent_task = tokio::spawn(async move { agent.run(agent_rx, manager_tx).await });
+        let hello = Some(ToServer::AgentHello(commands::AgentHello {
+            agent_name: name.to_owned(),
+            tags: Default::default(),
+        }));
+        let gone = Some(ToServer::AgentGone(commands::AgentGone {
+            agent_name: name.to_owned(),
+        }));
+        assert_eq!(timeout(wait, to_server.recv()).await.unwrap(), hello);
+
+        let (_replacement_tx, mut replacement_response) = open_agent_stream(port, name).await;
+        assert_eq!(timeout(wait, to_server.recv()).await.unwrap(), gone);
+        assert_eq!(timeout(wait, to_server.recv()).await.unwrap(), hello);
+        assert_eq!(
+            timeout(wait, manager_rx.recv()).await.unwrap(),
+            Some(FromServer::ServerGone)
+        );
+        assert_eq!(timeout(wait, to_server.recv()).await.unwrap(), gone);
+        assert_eq!(timeout(wait, to_server.recv()).await.unwrap(), hello);
+        assert!(
+            timeout(wait, replacement_response.message())
+                .await
+                .unwrap()
+                .unwrap()
+                .is_none()
+        );
+
+        // A message sent over the re-established stream reaches the manager after ServerGone.
+        from_server
+            .server_hello(Some(name.to_owned()), vec![])
+            .await
+            .unwrap();
+        assert!(matches!(
+            timeout(wait, manager_rx.recv()).await.unwrap(),
+            Some(FromServer::ServerHello(_))
+        ));
+        agent_task.abort();
+        server.abort();
+    }
+
+    // [itest->swdd~grpc-client-connection-sends-server-gone-to-agent~2]
+    #[tokio::test]
+    async fn itest_agent_does_not_reconnect_when_local_manager_channel_is_closed() {
+        let (port, mut to_server, _from_server, server) = start_test_grpc_server(None).await;
+        let name = "agent_without_local_manager";
+        let wait = Duration::from_secs(5);
+        let (_agent_tx, agent_rx) = mpsc::channel(4);
+        let (manager_tx, manager_rx) = mpsc::channel(4);
+        let mut agent = GRPCCommunicationsClient::new_agent_communication(
+            name.to_owned(),
+            ServerUrl::Tcp(format!("http://127.0.0.1:{port}").parse().unwrap()),
+            HashMap::new(),
+            None,
+        )
+        .unwrap();
+        let mut agent_task = tokio::spawn(async move { agent.run(agent_rx, manager_tx).await });
+        let hello = Some(ToServer::AgentHello(commands::AgentHello {
+            agent_name: name.to_owned(),
+            tags: Default::default(),
+        }));
+        assert_eq!(timeout(wait, to_server.recv()).await.unwrap(), hello);
+        drop(manager_rx);
+
+        let (_replacement_tx, _replacement_response) = open_agent_stream(port, name).await;
+        assert_eq!(
+            timeout(wait, to_server.recv()).await.unwrap(),
+            Some(ToServer::AgentGone(commands::AgentGone {
+                agent_name: name.to_owned(),
+            }))
+        );
+        assert_eq!(timeout(wait, to_server.recv()).await.unwrap(), hello);
+        tokio::select! {
+            result = &mut agent_task => {
+                let error = result.unwrap().unwrap_err();
+                assert!(error.to_string().contains("the local agent manager channel is closed"));
+            }
+            message = to_server.recv() => panic!("Unexpected message after disconnect: {message:?}"),
+            _ = tokio::time::sleep(wait) => panic!("Agent did not exit after disconnect"),
+        }
+        server.abort();
+    }
+
+    // [itest->swdd~grpc-retirement-unblocks-outbound-forwarding~1]
+    #[tokio::test]
+    #[allow(deprecated)]
+    async fn itest_command_and_legacy_cli_goodbye_unblock_log_cancellation() {
+        const WAIT: Duration = Duration::from_secs(5);
+        for legacy in [false, true] {
+            let (port, mut to_server, from_server, server) = start_test_grpc_server(None).await;
+            let (_provider_tx, mut provider) = open_agent_stream(port, "log_provider").await;
+            assert!(matches!(
+                timeout(WAIT, to_server.recv()).await.unwrap(),
+                Some(ToServer::AgentHello(_))
+            ));
+
+            let channel = Endpoint::from_shared(format!("http://127.0.0.1:{port}"))
+                .unwrap()
+                .initial_stream_window_size(1024)
+                .connect()
+                .await
+                .unwrap();
+            let (tx, rx) = mpsc::channel(4);
+            tx.send(ProtoToServer {
+                to_server_enum: Some(ToServerEnum::CommanderHello(CommanderHello::new())),
+            })
+            .await
+            .unwrap();
+            let _unread_response = if legacy {
+                CliConnectionClient::new(channel)
+                    .connect_cli(ReceiverStream::new(rx))
+                    .await
+                    .unwrap()
+            } else {
+                CommandConnectionClient::new(channel)
+                    .connect_command(ReceiverStream::new(rx))
+                    .await
+                    .unwrap()
+            };
+            tx.send(ProtoToServer {
+                to_server_enum: Some(ToServerEnum::Request(Request {
+                    request_id: "campaign".to_owned(),
+                    request_content: Some(RequestContent::CompleteStateRequest(
+                        CompleteStateRequest {
+                            field_mask: vec![],
+                            subscribe_for_events: true,
+                        },
+                    )),
+                })),
+            })
+            .await
+            .unwrap();
+            let Some(ToServer::Request(Request { request_id, .. })) =
+                timeout(WAIT, to_server.recv()).await.unwrap()
+            else {
+                panic!("command request was not forwarded");
+            };
+
+            let payload = "x".repeat(256 * 1024);
+            let mut stalled = false;
+            for _ in 0..100 {
+                match timeout(
+                    Duration::from_millis(250),
+                    from_server.error(request_id.clone(), payload.clone()),
+                )
+                .await
+                {
+                    Ok(result) => result.unwrap(),
+                    Err(_) => {
+                        stalled = true;
+                        break;
+                    }
+                }
+            }
+            assert!(stalled, "outbound queue did not fill (legacy={legacy})");
+
+            tx.send(ProtoToServer {
+                to_server_enum: Some(ToServerEnum::Goodbye(Goodbye {})),
+            })
+            .await
+            .unwrap();
+            assert!(matches!(
+                timeout(WAIT, to_server.recv()).await.unwrap(),
+                Some(ToServer::CommanderGone(gone))
+                    if request_id.split_once('@').unwrap().0 == gone.connection_name
+            ));
+            timeout(WAIT, from_server.logs_cancel_request(request_id.clone()))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                timeout(WAIT, provider.message()).await.unwrap().unwrap().unwrap().from_server_enum,
+                Some(FromServerEnum::LogsCancelRequest(cancel)) if cancel.request_id == request_id
+            ));
+            server.abort();
+        }
     }
 
     async fn generate_test_grpc_communication_client(

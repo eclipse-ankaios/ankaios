@@ -26,7 +26,6 @@ use common::communications_client::CommunicationsClient;
 use common::communications_error::CommunicationMiddlewareError;
 use common::config::ServerUrl;
 use common::from_server_interface::FromServerSender;
-use common::std_extensions::IllegalStateResult;
 use common::to_server_interface::ToServerReceiver;
 
 use async_trait::async_trait;
@@ -142,6 +141,9 @@ impl CommunicationsClient for GRPCCommunicationsClient {
             match self.connection_type {
                 ConnectionType::Agent => {
                     match result {
+                        Err(error @ GrpcMiddlewareError::LocalAgentManagerClosed) => {
+                            return Err(error.into());
+                        }
                         Err(err) => {
                             log::warn!("Connection to server interrupted: '{}'", err);
                         }
@@ -244,17 +246,34 @@ impl GRPCCommunicationsClient {
         // [impl->swdd~grpc-client-forwards-commands-to-grpc-agent-connection~1]
         let forward_to_server_from_ank_task = forward_from_ankaios_to_proto(grpc_tx, server_rx);
 
-        select! {
+        let result = select! {
             result = forward_exec_from_proto_task => {
-                log::debug!("Forward from server message from proto to Ankaios task completed");
-                // [impl->swdd~grpc-client-connection-sends-server-gone-to-agent~1]
-                if let Err(GrpcMiddlewareError::ConnectionInterrupted(_)) = result {
-                    log::trace!("Connection to server interrupted: send ServerGone to agent.");
-                    agent_tx.send(common::from_server_interface::FromServer::ServerGone).await.unwrap_or_illegal_state();
-                }
+                log::debug!("Forward from server message from proto to Ankaios task completed: {result:?}");
+                result
             }
-            _ = forward_to_server_from_ank_task => {log::debug!("Forward from server message from Ankaios to proto task completed");}
+            result = forward_to_server_from_ank_task => {
+                log::debug!("Forward from server message from Ankaios to proto task completed: {result:?}");
+                result
+            }
         };
+
+        // [impl->swdd~grpc-client-connection-sends-server-gone-to-agent~2]
+        if matches!(self.connection_type, ConnectionType::Agent)
+            || matches!(result, Err(GrpcMiddlewareError::ConnectionInterrupted(_)))
+        {
+            log::trace!("Connection to server ended: sending ServerGone to client.");
+            if let Err(error) = agent_tx
+                .send(common::from_server_interface::FromServer::ServerGone)
+                .await
+            {
+                if matches!(self.connection_type, ConnectionType::Agent) {
+                    return Err(GrpcMiddlewareError::LocalAgentManagerClosed);
+                }
+                log::debug!(
+                    "Could not notify the local receiver about the closed connection: {error}"
+                );
+            }
+        }
 
         Ok(())
     }
