@@ -128,9 +128,13 @@ Ankaios delays the `restart_service` until the `error_handler` reaches the speci
 
 Ankaios automatically defines implicit dependencies to prevent a workload from failing or entering an undesired state when a dependency is deleted. These dependencies cannot be configured by the user. Ankaios only defines implicit dependencies for dependencies that other workloads depend on with the `running` dependency type.
 
-Ankaios does not explicitly delete a workload when its dependency is deleted. Instead, Ankaios delays the deletion of a dependency until all dependent workloads have been deleted. The dependency will have the ExecutionState `Stopping(WaitingToStop)` as long as it cannot be deleted.
+Ankaios does not explicitly delete a workload when its dependency is deleted. Instead, Ankaios delays the deletion of a dependency while a dependent workload is pending (except when waiting to start), running, or stopping. The dependency will have the ExecutionState `Stopping(WaitingToStop)` as long as it cannot be deleted.
 
-In the previous example, the workload `logger` depends on the `storage_provider` with a `running` dependency type. When the user updates or deletes the `storage_provider` dependency, Ankaios delays the deletion until the dependent workload `logger` is neither pending nor running.
+In the previous example, the workload `logger` depends on the `storage_provider` with a `running` dependency type. When the user updates or deletes the `storage_provider` dependency, Ankaios delays the deletion until the dependent workload `logger` is neither pending, running, nor stopping. A workload waiting to start or without a known execution state does not delay deletion.
+
+!!! Note
+
+    Ankaios does not consider container runtime configured dependencies. If the Ankaios delete conditions of a workload are fulfilled but the container runtime conditions are not, the deletion might still fail.
 
 If an update meets the delete conditions but not the add conditions, Ankaios will execute the delete operation directly without delaying the entire update.
 

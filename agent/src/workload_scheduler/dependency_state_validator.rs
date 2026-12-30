@@ -40,7 +40,7 @@ fn is_add_condition_fulfilled_by_state(
     }
 }
 
-// [impl->swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~1]
+// [impl->swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~2]
 fn is_del_condition_fulfilled_by_any_state(
     del_cond: &DeleteCondition,
     state: &[WorkloadStateSpec],
@@ -95,7 +95,7 @@ impl DependencyStateValidator {
             .iter()
             // [impl->swdd~workload-ready-to-delete-on-fulfilled-dependencies~1]
             .all(|(dependency_name, delete_condition)| {
-                // [impl->swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~1]
+                // [impl->swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~2]
                 is_del_condition_fulfilled_by_any_state(
                     delete_condition,
                     &workload_state_db.get_states_for_workload_name(dependency_name),
@@ -197,7 +197,7 @@ mod tests {
     }
 
     // [utest->swdd~workload-ready-to-delete-on-fulfilled-dependencies~1]
-    // [utest->swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~1]
+    // [utest->swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~2]
     #[test]
     fn utest_delete_fulfilled() {
         let deleted_workload_with_dependencies = generate_test_deleted_workload_with_dependencies(
@@ -223,7 +223,7 @@ mod tests {
     }
 
     // [utest->swdd~workload-ready-to-delete-on-fulfilled-dependencies~1]
-    // [utest->swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~1]
+    // [utest->swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~2]
     #[test]
     fn utest_delete_fulfilled_unfulfilled_execution_state() {
         let deleted_workload_with_dependencies = generate_test_deleted_workload_with_dependencies(
@@ -248,6 +248,46 @@ mod tests {
         ));
     }
 
+    // [utest->swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~2]
+    // [utest->swdd~api-delete-conditions-for-dependencies~2]
+    #[test]
+    fn utest_delete_condition_waits_for_stopping_workloads() {
+        let workload = generate_test_deleted_workload_with_dependencies(
+            fixtures::AGENT_NAMES[0],
+            fixtures::WORKLOAD_NAMES[0],
+            HashMap::from([(
+                fixtures::WORKLOAD_NAMES[1].to_owned(),
+                DeleteCondition::DelCondNotPendingNorRunning,
+            )]),
+        );
+        let cases = [
+            (ExecutionStateSpec::waiting_to_stop(), false),
+            (ExecutionStateSpec::stopping_requested(), false),
+            (ExecutionStateSpec::stopping("stopping"), false),
+            (ExecutionStateSpec::delete_failed("error"), false),
+            (ExecutionStateSpec::running(), false),
+            (ExecutionStateSpec::initial(), false),
+            (ExecutionStateSpec::waiting_to_start(), true),
+            (ExecutionStateSpec::succeeded(), true),
+            (ExecutionStateSpec::failed("error"), true),
+            (ExecutionStateSpec::agent_disconnected(), true),
+        ];
+
+        for (state, expected) in cases {
+            let states = generate_test_workload_states_map_with_data(
+                fixtures::AGENT_NAMES[0],
+                fixtures::WORKLOAD_NAMES[1],
+                fixtures::WORKLOAD_IDS[1],
+                state.clone(),
+            );
+            assert_eq!(
+                DependencyStateValidator::delete_fulfilled(&workload, &states),
+                expected,
+                "unexpected result for {state}"
+            );
+        }
+    }
+
     // [utest->swdd~workload-ready-to-delete-on-fulfilled-dependencies~1]
     #[test]
     fn utest_delete_fulfilled_no_dependencies() {
@@ -266,7 +306,7 @@ mod tests {
         ));
     }
 
-    // [utest->swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~1]
+    // [utest->swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~2]
     #[test]
     fn utest_delete_fulfilled_no_workload_state_known() {
         let deleted_workload_with_dependencies = generate_test_deleted_workload_with_dependencies(

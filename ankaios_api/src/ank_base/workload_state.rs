@@ -105,8 +105,11 @@ impl ExecutionStateSpec {
         )
     }
 
+    // [impl->swdd~api-delete-conditions-for-dependencies~2]
     pub fn is_not_pending_nor_running(&self) -> bool {
-        !self.is_pending() && !self.is_running()
+        !self.is_pending()
+            && !self.is_running()
+            && !matches!(self.state(), ExecutionStateEnumSpec::Stopping(_))
     }
 
     pub fn is_waiting_to_start(&self) -> bool {
