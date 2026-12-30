@@ -1813,17 +1813,17 @@ Needs:
 - utest
 
 #### ExecutionState of workload fulfills the DeleteConditions of an inter-workload dependency
-`swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~1`
+`swdd~execution-states-of-workload-dependencies-fulfill-delete-conditions~2`
 
 Status: approved
 
 The `ExecutionState` of a workload shall fulfill the `DeleteCondition` of an inter-workload dependency according to the following table:
 
-| ExecutionState                                                           | DeleteCondition                               |
-|--------------------------------------------------------------------------|-----------------------------------------------|
-| All besides Running(Ok) or Pending(S) where S represents all sub states. | DelCondNotPendingNorRunning                   |
-| Running(Ok)                                                              | DelCondRunning                                |
-| Pending(WaitingToStart)                                                  | DelCondNotPendingNorRunning or DelCondRunning |
+| ExecutionState                                                                                   | DeleteCondition                               |
+|--------------------------------------------------------------------------------------------------|-----------------------------------------------|
+| All besides Running(Ok), Pending(S), or Stopping(S), where S represents all substates.           | DelCondNotPendingNorRunning                   |
+| Running(Ok)                                                                                      | DelCondRunning                                |
+| Pending(WaitingToStart)                                                                          | DelCondNotPendingNorRunning or DelCondRunning |
 
 Comment: The ExecutionState `Pending(WaitingToStart)` fulfills any `DeleteCondition` to prevent a deadlock situation where a workload is `Stopping(WaitingToStop)`
 and one of its dependency is `Pending(WaitingToStart)`. When no execution state of the dependent workload is available the `DeleteCondition` is fulfilled, because the workload is already deleted.

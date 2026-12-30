@@ -272,19 +272,20 @@ Needs:
 - utest
 
 #### Workload delete conditions for dependencies
-`swdd~api-delete-conditions-for-dependencies~1`
+`swdd~api-delete-conditions-for-dependencies~2`
 
 Status: approved
 
 Ankaios shall support the following delete conditions for a workload dependency:
 * `running` - the workload is operational
-* `not pending nor running` - the workload is not running nor it is going to be started soon
+* `not pending nor running` - the workload is neither pending, running, nor stopping
 
 Rationale:
 Delete conditions are needed to be able to stop a workload on which others depend and for the update strategy `at least once` when the workload is shifted from one agent to another.
 
 Comment:
 The `DeleteCondition` object is currently not automatically generated, but manually written as it is not required at the external interface.
+The agent treats `Pending(WaitingToStart)` as satisfying the delete condition to prevent deadlocks.
 
 Tags:
 - SpecObjects

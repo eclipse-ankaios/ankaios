@@ -138,7 +138,7 @@ pub struct DeletedWorkload {
     pub dependencies: HashMap<String, DeleteCondition>,
 }
 
-// [impl->swdd~api-delete-conditions-for-dependencies~1]
+// [impl->swdd~api-delete-conditions-for-dependencies~2]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DeleteCondition {
@@ -247,7 +247,7 @@ mod tests {
         );
     }
 
-    // [utest->swdd~api-delete-conditions-for-dependencies~1]
+    // [utest->swdd~api-delete-conditions-for-dependencies~2]
     #[test]
     fn utest_delete_condition_from_int() {
         assert_eq!(

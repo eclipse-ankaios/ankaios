@@ -171,7 +171,7 @@ message DeletedWorkload {
 */
 enum DeleteCondition {
     DEL_COND_RUNNING = 0; /// The workload is operational.
-    DEL_COND_NOT_PENDING_NOR_RUNNING = 1; /// The workload is not scheduled or running.
+    DEL_COND_NOT_PENDING_NOR_RUNNING = 1; /// The workload is not scheduled, running, or stopping.
 }
 
 /**
